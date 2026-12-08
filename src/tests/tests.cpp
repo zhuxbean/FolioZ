@@ -15,6 +15,7 @@
 #include "booksource.h"
 #include "cpconv.h"
 #include "datcodec.h"
+#include "fileassoc.h"
 #include "nettoc.h"
 #include "nettoc_fixtures.h"
 #include "health.h"
@@ -561,7 +562,24 @@ int main(int argc, char** argv) {
                 Check(countOccur("/Type /Page /Parent") == 10, "pdf: 10 page objects");
                 Check(text.find("/Count 10") != std::string::npos, "pdf: Pages /Count 10");
                 Check(text.find("/Outlines") != std::string::npos, "pdf: outlines present");
-                Check(countOccur(" 0 R /XYZ") == 5, "pdf: 5 outline dests");
+                // 整本大纲：5 条 dat + 3 条前置段（WP0 只有封面/前言/目录
+                // 三段，无书名/版权页），前置在前、顺序固定。
+                Check(countOccur(" 0 R /XYZ") == 8, "pdf: 8 outline dests (5 dat + 3 front)");
+                {
+                    static const char* kFrontHex[3] = {
+                        "<FEFF5C019762>", // 封面
+                        "<FEFF524D8A00>", // 前言
+                        "<FEFF76EE5F55>", // 目录
+                    };
+                    size_t prev = 0;
+                    bool inOrder = true;
+                    for (int k = 0; k < 3; ++k) {
+                        size_t p = text.find(kFrontHex[k], prev);
+                        if (p == std::string::npos) { inOrder = false; break; }
+                        prev = p + 1;
+                    }
+                    Check(inOrder, "pdf: front outline titles in order");
+                }
                 Check(text.find("<FEFF0057005000306D4B8BD54E66>") != std::string::npos,
                       "pdf: title metadata UTF-16BE hex (WP0测试书)");
                 // 无重编码：源页 JPEG 字节必须原样出现在 PDF 流里，且页序正确
@@ -600,6 +618,11 @@ int main(int argc, char** argv) {
                     pp += 4;
                 }
                 Check(nDest2 == 2, "pdf: range export outline filtered to 2");
+                // 区间 [3,4] 不含任何前置段第一页（0/1/2），前置条目一条不进大纲。
+                Check(text2.find("<FEFF5C019762>") == std::string::npos &&
+                          text2.find("<FEFF524D8A00>") == std::string::npos &&
+                          text2.find("<FEFF76EE5F55>") == std::string::npos,
+                      "pdf: range export has no front outline items");
                 // 取消：不留半成品文件
                 std::wstring pdf3Path = tdir + L"wp0_cancel.pdf";
                 PdfExportOptions opt3;
@@ -3624,251 +3647,182 @@ int main(int argc, char** argv) {
         Check(big.FindBodyPage(100) + 1 == 107, "readout: replica body 100 -> image no 107");
 
         // 文案格式（原版式样：序号 / 总数 + 两空格 + W*H）
-        Check(FormatImageReadout(107, 187, 1240, 1754, true, 0, 0, false) ==
-                  L"107 / 187  1240*1754",
+        Check(FormatImageReadout(107, 187, 1240, 1754, true) == L"107 / 187  1240*1754",
               "readout: format matches original viewer");
-        Check(FormatImageReadout(4, 10, 800, 1131, true, 0, 0, false) == L"4 / 10  800*1131",
+        Check(FormatImageReadout(4, 10, 800, 1131, true) == L"4 / 10  800*1131",
               "readout: format wp0 body page");
-        Check(FormatImageReadout(4, 10, 0, 0, false, 0, 0, false) == L"4 / 10",
+        Check(FormatImageReadout(4, 10, 0, 0, false) == L"4 / 10",
               "readout: format without dims");
-        Check(FormatImageReadout(0, 10, 800, 1131, true, 0, 0, false).empty(),
+        Check(FormatImageReadout(0, 10, 800, 1131, true).empty(),
               "readout: seq 0 invalid -> empty");
-        Check(FormatImageReadout(11, 10, 800, 1131, true, 0, 0, false).empty(),
+        Check(FormatImageReadout(11, 10, 800, 1131, true).empty(),
               "readout: seq > total invalid -> empty");
-        // v1.6.7：DPI 段（有密度元数据才出现；X==Y 单值、X!=Y 双值）
-        Check(FormatImageReadout(107, 187, 1240, 1754, true, 300, 300, true) ==
-                  L"107 / 187  1240*1754  300 DPI",
-              "readout: format with square dpi");
-        Check(FormatImageReadout(107, 187, 1240, 1754, true, 300, 299, true) ==
-                  L"107 / 187  1240*1754  300x299 DPI",
-              "readout: format with xy dpi");
-        Check(FormatImageReadout(107, 187, 1240, 1754, true, 300, 300, false) ==
-                  L"107 / 187  1240*1754",
-              "readout: no dpi segment without metadata");
-        Check(FormatImageReadout(4, 10, 0, 0, false, 300, 300, true) == L"4 / 10",
-              "readout: dpi segment requires dims");
-    }
 
-    // ---------- v1.6.7 页图密度解析 + 状态栏读数分栏几何 ----------
-    {
-        auto put16be = [](std::vector<uint8_t>& v, uint32_t x) {
-            v.push_back(static_cast<uint8_t>(x >> 8));
-            v.push_back(static_cast<uint8_t>(x));
-        };
-        auto put32be = [](std::vector<uint8_t>& v, uint32_t x) {
-            v.push_back(static_cast<uint8_t>(x >> 24));
-            v.push_back(static_cast<uint8_t>(x >> 16));
-            v.push_back(static_cast<uint8_t>(x >> 8));
-            v.push_back(static_cast<uint8_t>(x));
-        };
-        auto put16le = [](std::vector<uint8_t>& v, uint32_t x) {
-            v.push_back(static_cast<uint8_t>(x));
-            v.push_back(static_cast<uint8_t>(x >> 8));
-        };
-        auto put32le = [](std::vector<uint8_t>& v, uint32_t x) {
-            v.push_back(static_cast<uint8_t>(x));
-            v.push_back(static_cast<uint8_t>(x >> 8));
-            v.push_back(static_cast<uint8_t>(x >> 16));
-            v.push_back(static_cast<uint8_t>(x >> 24));
-        };
-        int dx = 0, dy = 0;
+        // v3.1.4：读数带 DPI（横纵一致只写一个数；旧 5 参口径不变）。
+        // v3.1.5：未知 DPI 显示横杠 "-"，不再省略该段。
+        Check(FormatImageReadout(131, 517, 2304, 3296, true, 300, 300) ==
+                  L"131 / 517  2304*3296  300dpi",
+              "readout: dpi 300 appended");
+        Check(FormatImageReadout(131, 517, 2304, 3296, true, 150, 150) ==
+                  L"131 / 517  2304*3296  150dpi",
+              "readout: dpi 150 pdf render");
+        Check(FormatImageReadout(4, 10, 800, 1131, true, 300, 400) ==
+                  L"4 / 10  800*1131  300x400dpi",
+              "readout: dpi x/y differ");
+        Check(FormatImageReadout(4, 10, 800, 1131, true, 0, 0) == L"4 / 10  800*1131  -",
+              "readout: dpi unknown shows dash");
+        Check(FormatImageReadout(4, 10, 800, 1131, true, 299.6, 299.6) ==
+                  L"4 / 10  800*1131  300dpi",
+              "readout: dpi rounded");
 
-        // JPEG JFIF unit=1（DPI 直读）300x300
+        // v3.1.5：源图像字节 DPI 解析（WIC 无元数据时的兜底）
         {
-            std::vector<uint8_t> j = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10};
-            const char id[5] = {'J', 'F', 'I', 'F', 0};
-            j.insert(j.end(), id, id + 5);
-            j.push_back(1); j.push_back(1); // version
-            j.push_back(1);                 // units = 1 (dpi)
-            put16be(j, 300); put16be(j, 300);
-            j.push_back(0); j.push_back(0); // thumbnails
-            j.push_back(0xFF); j.push_back(0xD9);
-            Check(ParseImageDensity(j.data(), j.size(), dx, dy) && dx == 300 && dy == 300,
-                  "density: jpeg jfif unit=1 300dpi");
-        }
-        // JPEG JFIF unit=2（每厘米）：118/cm × 2.54 = 299.72 -> 300
-        {
-            std::vector<uint8_t> j = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10};
-            const char id[5] = {'J', 'F', 'I', 'F', 0};
-            j.insert(j.end(), id, id + 5);
-            j.push_back(1); j.push_back(1);
-            j.push_back(2); // units = 2 (dots/cm)
-            put16be(j, 118); put16be(j, 118);
-            j.push_back(0); j.push_back(0);
-            Check(ParseImageDensity(j.data(), j.size(), dx, dy) && dx == 300 && dy == 300,
-                  "density: jpeg jfif unit=2 per-cm converts");
-        }
-        // 构造一段 EXIF TIFF 块（小端，X/YResolution + ResolutionUnit）
-        auto makeExif = [&](uint32_t resNum, uint16_t unit) {
-            std::vector<uint8_t> t;
-            t.push_back('I'); t.push_back('I');
-            put16le(t, 42); put32le(t, 8); // IFD0 at 8
-            put16le(t, 3);                 // 3 entries
-            // XResolution (RATIONAL at offset 8+2+36+4 = 50)
-            put16le(t, 0x011A); put16le(t, 5); put32le(t, 1); put32le(t, 50);
-            // YResolution (RATIONAL at 58)
-            put16le(t, 0x011B); put16le(t, 5); put32le(t, 1); put32le(t, 58);
-            // ResolutionUnit (SHORT inline)
-            put16le(t, 0x0128); put16le(t, 3); put32le(t, 1); put16le(t, unit); put16le(t, 0);
-            put32le(t, 0); // next IFD
-            put32le(t, resNum); put32le(t, 1);
-            put32le(t, resNum); put32le(t, 1);
-            return t;
-        };
-        auto wrapJpegApp1 = [&](const std::vector<uint8_t>& tiff) {
-            std::vector<uint8_t> j = {0xFF, 0xD8, 0xFF, 0xE1};
-            put16be(j, static_cast<uint32_t>(tiff.size() + 8));
-            const char ex[6] = {'E', 'x', 'i', 'f', 0, 0};
-            j.insert(j.end(), ex, ex + 6);
-            j.insert(j.end(), tiff.begin(), tiff.end());
-            j.push_back(0xFF); j.push_back(0xD9);
-            return j;
-        };
-        // JPEG 只有 EXIF（无 JFIF）：300
-        {
-            auto j = wrapJpegApp1(makeExif(300, 2));
-            Check(ParseImageDensity(j.data(), j.size(), dx, dy) && dx == 300 && dy == 300,
-                  "density: jpeg exif-only 300dpi");
-        }
-        // JPEG JFIF unit=0（无绝对密度）+ EXIF 300 -> 走 EXIF
-        {
-            std::vector<uint8_t> j = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10};
-            const char id[5] = {'J', 'F', 'I', 'F', 0};
-            j.insert(j.end(), id, id + 5);
-            j.push_back(1); j.push_back(1);
-            j.push_back(0); // units = 0（仅长宽比）
-            put16be(j, 2); put16be(j, 1);
-            j.push_back(0); j.push_back(0);
-            auto tail = wrapJpegApp1(makeExif(300, 2));
-            j.insert(j.end(), tail.begin() + 2, tail.end()); // 跳过第二份 SOI
-            Check(ParseImageDensity(j.data(), j.size(), dx, dy) && dx == 300 && dy == 300,
-                  "density: jpeg jfif unit=0 falls back to exif");
-        }
-        // JPEG JFIF 200 与 EXIF 300 冲突 -> JFIF 优先
-        {
-            std::vector<uint8_t> j = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10};
-            const char id[5] = {'J', 'F', 'I', 'F', 0};
-            j.insert(j.end(), id, id + 5);
-            j.push_back(1); j.push_back(1);
-            j.push_back(1);
-            put16be(j, 200); put16be(j, 200);
-            j.push_back(0); j.push_back(0);
-            auto tail = wrapJpegApp1(makeExif(300, 2));
-            j.insert(j.end(), tail.begin() + 2, tail.end());
-            Check(ParseImageDensity(j.data(), j.size(), dx, dy) && dx == 200 && dy == 200,
-                  "density: jpeg jfif wins over exif");
-        }
-        // JPEG 无任何密度（裸 SOI+EOI）-> false；截断的 APP0 -> false
-        {
-            std::vector<uint8_t> j = {0xFF, 0xD8, 0xFF, 0xD9};
-            Check(!ParseImageDensity(j.data(), j.size(), dx, dy),
-                  "density: bare jpeg has none");
-            std::vector<uint8_t> t = {0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF, 'J', 'F'};
-            Check(!ParseImageDensity(t.data(), t.size(), dx, dy),
-                  "density: truncated jpeg app0 rejected");
-        }
-        // PNG pHYs 11811 ppm ≈ 300 DPI；unit=0 -> false；无 pHYs -> false
-        {
-            std::vector<uint8_t> p = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-            put32be(p, 13); // IHDR len
-            const char ih[4] = {'I', 'H', 'D', 'R'};
-            p.insert(p.end(), ih, ih + 4);
-            for (int i = 0; i < 13; ++i) p.push_back(0);
-            put32be(p, 0); // CRC（解析不校验）
-            put32be(p, 9); // pHYs len
-            const char ph[4] = {'p', 'H', 'Y', 's'};
-            p.insert(p.end(), ph, ph + 4);
-            put32be(p, 11811); put32be(p, 11811); p.push_back(1); // unit = meter
-            put32be(p, 0);
-            Check(ParseImageDensity(p.data(), p.size(), dx, dy) && dx == 300 && dy == 300,
-                  "density: png phys 11811ppm -> 300dpi");
-            p[p.size() - 5] = 0; // unit 改 0
-            Check(!ParseImageDensity(p.data(), p.size(), dx, dy),
-                  "density: png phys unit=0 has none");
-            std::vector<uint8_t> q = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-            put32be(q, 0);
-            const char ie[4] = {'I', 'E', 'N', 'D'};
-            q.insert(q.end(), ie, ie + 4);
-            put32be(q, 0);
-            Check(!ParseImageDensity(q.data(), q.size(), dx, dy),
-                  "density: png without phys has none");
-        }
-        // TIFF 单帧（小端）300；双帧链走查：frame0=300、frame1=200；大端厘米换算
-        {
-            auto t1 = makeExif(300, 2); // 与 EXIF 同构的小端 TIFF 块
-            Check(ParseTiffDensity(t1.data(), t1.size(), 0, dx, dy) && dx == 300 && dy == 300,
-                  "density: tiff frame0 300dpi");
-            Check(!ParseTiffDensity(t1.data(), t1.size(), 1, dx, dy),
-                  "density: tiff missing frame1 rejected");
-            // 给 t1 的 IFD0 尾部 next 指针接上第二个 IFD（200 DPI）
-            std::vector<uint8_t> t2 = t1;
-            uint32_t ifd1Off = static_cast<uint32_t>(t2.size());
-            t2[8 + 2 + 36] = static_cast<uint8_t>(ifd1Off); // next 偏移在 IFD0 条目区后
-            t2[8 + 2 + 36 + 1] = 0; t2[8 + 2 + 36 + 2] = 0; t2[8 + 2 + 36 + 3] = 0;
-            put16le(t2, 3);
-            uint32_t ratBase = ifd1Off + 2 + 36 + 4;
-            put16le(t2, 0x011A); put16le(t2, 5); put32le(t2, 1); put32le(t2, ratBase);
-            put16le(t2, 0x011B); put16le(t2, 5); put32le(t2, 1); put32le(t2, ratBase + 8);
-            put16le(t2, 0x0128); put16le(t2, 3); put32le(t2, 1); put16le(t2, 2); put16le(t2, 0);
-            put32le(t2, 0);
-            put32le(t2, 200); put32le(t2, 1);
-            put32le(t2, 200); put32le(t2, 1);
-            Check(ParseTiffDensity(t2.data(), t2.size(), 1, dx, dy) && dx == 200 && dy == 200,
-                  "density: tiff frame1 via ifd chain");
-            // 大端 + 厘米：254/cm × 2.54 = 645.16 -> 645
-            std::vector<uint8_t> tb;
-            tb.push_back('M'); tb.push_back('M');
-            put16be(tb, 42); put32be(tb, 8);
-            put16be(tb, 3);
-            put16be(tb, 0x011A); put16be(tb, 5); put32be(tb, 1); put32be(tb, 50);
-            put16be(tb, 0x011B); put16be(tb, 5); put32be(tb, 1); put32be(tb, 58);
-            put16be(tb, 0x0128); put16be(tb, 3); put32be(tb, 1); put16be(tb, 3); put16be(tb, 0);
-            put32be(tb, 0);
-            put32be(tb, 254); put32be(tb, 1);
-            put32be(tb, 254); put32be(tb, 1);
-            Check(ParseTiffDensity(tb.data(), tb.size(), 0, dx, dy) && dx == 645 && dy == 645,
-                  "density: tiff big-endian per-cm converts");
-            // TIFF 单位=1（无绝对单位）-> false
-            auto t3 = makeExif(300, 1);
-            Check(!ParseTiffDensity(t3.data(), t3.size(), 0, dx, dy),
-                  "density: tiff unit=1 has none");
-        }
-        // BMP ppm 11811 -> 300；ppm=0 -> false
-        {
-            std::vector<uint8_t> b(54, 0);
-            b[0] = 'B'; b[1] = 'M';
-            b[14] = 40; // BITMAPINFOHEADER
-            b[38] = static_cast<uint8_t>(11811 & 0xFF);
-            b[39] = static_cast<uint8_t>((11811 >> 8) & 0xFF);
-            b[42] = b[38]; b[43] = b[39];
-            Check(ParseImageDensity(b.data(), b.size(), dx, dy) && dx == 300 && dy == 300,
-                  "density: bmp ppm -> 300dpi");
-            std::vector<uint8_t> z(54, 0);
-            z[0] = 'B'; z[1] = 'M'; z[14] = 40;
-            Check(!ParseImageDensity(z.data(), z.size(), dx, dy),
-                  "density: bmp ppm=0 has none");
-        }
-        // 非图字节 -> false
-        {
-            std::vector<uint8_t> g = {'G', 'I', 'F', '8', '9', 'a', 1, 0};
-            Check(!ParseImageDensity(g.data(), g.size(), dx, dy),
-                  "density: gif header not parsed");
-            Check(!ParseImageDensity(nullptr, 0, dx, dy), "density: null rejected");
+            double dx = 0, dy = 0;
+            // JFIF APP0：units=1，300x300
+            const std::vector<uint8_t> jfif = {
+                0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46,
+                0x00, 0x01, 0x01, 0x01, 0x01, 0x2C, 0x01, 0x2C, 0x00, 0x00};
+            Check(ParseImageDpiFromBytes(jfif, dx, dy) && dx == 300.0 && dy == 300.0,
+                  "dpi bytes: jfif 300");
+            // JFIF APP0：units=2（点/厘米），120 dpcm → 304.8 dpi
+            const std::vector<uint8_t> jfifCm = {
+                0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46,
+                0x00, 0x01, 0x01, 0x02, 0x00, 0x78, 0x00, 0x78, 0x00, 0x00};
+            Check(ParseImageDpiFromBytes(jfifCm, dx, dy) &&
+                      std::fabs(dx - 304.8) < 0.01 && std::fabs(dy - 304.8) < 0.01,
+                  "dpi bytes: jfif dpcm -> dpi");
+            // EXIF APP1：X/YResolution 300/1，单位英寸
+            const std::vector<uint8_t> exif = {
+                0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x4A, 0x45, 0x78, 0x69, 0x66,
+                0x00, 0x00, 0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+                0x03, 0x00, 0x1A, 0x01, 0x05, 0x00, 0x01, 0x00, 0x00, 0x00,
+                0x32, 0x00, 0x00, 0x00, 0x1B, 0x01, 0x05, 0x00, 0x01, 0x00,
+                0x00, 0x00, 0x3A, 0x00, 0x00, 0x00, 0x28, 0x01, 0x03, 0x00,
+                0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x2C, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+                0x2C, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00};
+            Check(ParseImageDpiFromBytes(exif, dx, dy) && dx == 300.0 && dy == 300.0,
+                  "dpi bytes: exif 300");
+            // PNG pHYs：11811 像素/米 → 约 300 dpi
+            const std::vector<uint8_t> png = {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x03, 0x20, 0x00, 0x00, 0x02, 0x58,
+                0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x09, 0x70, 0x48, 0x59,
+                0x73, 0x00, 0x00, 0x2E, 0x23, 0x00, 0x00, 0x2E,
+                0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42,
+                0x60, 0x82};
+            Check(ParseImageDpiFromBytes(png, dx, dy) &&
+                      std::fabs(dx - 300.0) < 0.01 && std::fabs(dy - 300.0) < 0.01,
+                  "dpi bytes: png phys ~300");
+            // 无密度信息的 JFIF（units=0）与垃圾数据 → 未找到
+            const std::vector<uint8_t> jfifNoDpi = {
+                0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46,
+                0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+            Check(!ParseImageDpiFromBytes(jfifNoDpi, dx, dy),
+                  "dpi bytes: jfif no density -> false");
+            const std::vector<uint8_t> garbage = {0x00, 0x01, 0x02, 0x03};
+            Check(!ParseImageDpiFromBytes(garbage, dx, dy),
+                  "dpi bytes: garbage -> false");
+            Check(!ParseImageDpiFromBytes(std::vector<uint8_t>(), dx, dy),
+                  "dpi bytes: empty -> false");
         }
 
-        // 状态栏读数分栏：文字右端 = start + inset + textW + margin == 状态栏宽
-        Check(StatusReadoutPartStart(2560, 960, 240, 6, 12) == 2560 - 12 - 6 - 240,
-              "statusparts: wide window right-aligns readout");
-        Check(StatusReadoutPartStart(1132, 480, 130, 3, 6) == 1132 - 6 - 3 - 130,
-              "statusparts: 100% dpi right-aligns readout");
-        Check(StatusReadoutPartStart(700, 480, 300, 3, 6) == 480,
-              "statusparts: narrow window clamps to min start");
-        Check(StatusReadoutPartStart(1000, 480, 0, 3, 6) == 1000 - 6 - 3,
-              "statusparts: empty readout hugs right edge");
-        Check(StatusReadoutPartStart(0, 480, 100, 3, 6) == 0,
-              "statusparts: zero width safe");
-        Check(StatusReadoutPartStart(500, 480, 900, 3, 6) == 480,
-              "statusparts: overlong text never crushes earlier parts");
+        // ---------- v3.1.6：剪贴板导入（显SS v6.0.3「复制书籍信息」格式） ----------
+        {
+            // fuzhi 样例：全角冒号分隔，含 内容简介、ss号小写、中图分类号、dxNumber、URL
+            BookInfoData d;
+            std::wstring clip =
+                L"书名：测试书名\r\n"
+                L"ss号：12345678\r\n"
+                L"作者：张三\r\n"
+                L"出版社：测试出版社\r\n"
+                L"出版日期：2020-01\r\n"
+                L"ISBN号：978-7-000-00000-0\r\n"
+                L"页数：300\r\n"
+                L"中图分类号：TP3\r\n"
+                L"dxNumber：0000123456\r\n"
+                L"URL：https://example.com:8080/book/detail?id=1\r\n"
+                L"内容简介：这是一本测试书。\r\n"
+                L"内容提要：这是内容提要正文。\r\n";
+            auto keys = ParseClipboardBookInfo(clip, d);
+            Check(keys.size() == 11, "clipboard: fuzhi 11 fields");
+            Check(d.Get(L"书名") == L"测试书名", "clipboard: fuzhi 书名");
+            Check(d.Get(L"SS号") == L"12345678", "clipboard: fuzhi ss号->SS号");
+            Check(d.Get(L"作者") == L"张三", "clipboard: fuzhi 作者");
+            Check(d.Get(L"出版社") == L"测试出版社", "clipboard: fuzhi 出版社");
+            Check(d.Get(L"出版日期") == L"2020-01", "clipboard: fuzhi 出版日期");
+            Check(d.Get(L"页数") == L"300", "clipboard: fuzhi 页数");
+            Check(d.Get(L"中图法分类号") == L"TP3", "clipboard: fuzhi 中图分类号->中图法分类号");
+            Check(d.Get(L"DX号") == L"0000123456", "clipboard: fuzhi dxNumber->DX号");
+            Check(d.Get(L"ISBN号") == L"978-7-000-00000-0", "clipboard: fuzhi ISBN号 kept as unknown key");
+            Check(d.Get(L"URL") == L"https://example.com:8080/book/detail?id=1",
+                  "clipboard: fuzhi URL kept, colon in value intact");
+            Check(d.Get(L"内容提要") == L"这是内容提要正文。",
+                  "clipboard: fuzhi 内容简介+内容提要同进一字段，后行覆盖");
+            // xiazai 样例：等号分隔，首行节头，内容提要= 行
+            BookInfoData d2;
+            std::wstring clip2 =
+                L"[General Information]\r\n"
+                L"书名=另一本书\r\n"
+                L"作者=李四\r\n"
+                L"内容提要=简介内容。\r\n"
+                L"URL=https://example.com/book/2\r\n";
+            auto keys2 = ParseClipboardBookInfo(clip2, d2);
+            Check(keys2.size() == 4, "clipboard: xiazai 4 fields, section header skipped");
+            Check(d2.Get(L"书名") == L"另一本书", "clipboard: xiazai 书名");
+            Check(d2.Get(L"内容提要") == L"简介内容。", "clipboard: xiazai 内容提要=");
+            Check(d2.Get(L"URL") == L"https://example.com/book/2", "clipboard: xiazai URL=");
+            // 空剪贴板 / 纯垃圾文本 → 0 字段
+            BookInfoData d3;
+            Check(ParseClipboardBookInfo(L"", d3).empty() && d3.kv.empty(), "clipboard: empty -> 0");
+            BookInfoData d4;
+            Check(ParseClipboardBookInfo(L"今天天气不错\r\n没有分隔符的行\r\n", d4).empty() && d4.kv.empty(),
+                  "clipboard: garbage -> 0");
+            // 覆盖语义：剪贴板有的覆盖，没有的保持；半角冒号也认
+            BookInfoData d5;
+            d5.kv.push_back({L"书名", L"旧名"});
+            d5.kv.push_back({L"作者", L"旧作者"});
+            auto keys5 = ParseClipboardBookInfo(L"书名:新名\r\n", d5);
+            Check(keys5.size() == 1 && d5.Get(L"书名") == L"新名" && d5.Get(L"作者") == L"旧作者",
+                  "clipboard: overwrite present only, halfwidth colon");
+            // 已知键直通：原书定价
+            BookInfoData d6;
+            Check(ParseClipboardBookInfo(L"原书定价：39.00\r\n", d6).size() == 1 &&
+                      d6.Get(L"原书定价") == L"39.00",
+                  "clipboard: known key passthrough 原书定价");
+            // 内容提要三种写法各自独立进同一字段：内容提要： / 内容提要= / 摘要：
+            {
+                BookInfoData a;
+                Check(ParseClipboardBookInfo(L"内容提要：提要正文。\r\n", a).size() == 1 &&
+                          a.Get(L"内容提要") == L"提要正文。",
+                      "clipboard: 内容提要： fuzhi");
+                BookInfoData b;
+                Check(ParseClipboardBookInfo(L"内容提要=提要正文。\r\n", b).size() == 1 &&
+                          b.Get(L"内容提要") == L"提要正文。",
+                      "clipboard: 内容提要= xiazai");
+                BookInfoData c;
+                Check(ParseClipboardBookInfo(L"摘要：摘要正文。\r\n", c).size() == 1 &&
+                          c.Get(L"内容提要") == L"摘要正文。",
+                      "clipboard: 摘要->内容提要");
+            }
+            // v3.1.6：内容提要多行值写回前折成单行（BookInfo.dat 每行 键=值，值内禁 CR/LF）
+            Check(FlattenBookInfoValue(L"第一行\r\n第二行\n第三行\rd") == L"第一行 第二行 第三行 d",
+                  "clipboard: flatten summary newlines");
+            {
+                BookInfoData d;
+                d.kv.push_back({L"书名", L"X"});
+                InfoSetKey(d, L"内容提要", FlattenBookInfoValue(L"行一\r\n行二"));
+                std::vector<uint8_t> bytes = WriteBookInfo(d);
+                std::wstring text = DecodeText(bytes.data(), bytes.size());
+                size_t nl = 0;
+                for (wchar_t ch : text) if (ch == L'\n') ++nl;
+                Check(nl == 3 && text.find(L"内容提要=行一 行二\r\n") != std::wstring::npos,
+                      "clipboard: flattened summary writes as one line");
+            }
+        }
     }
 
     // ---------- v1.6.3 从网络获取书签：MD5 / kid / a / URL / XML 解析 ----------
@@ -4216,6 +4170,60 @@ int main(int argc, char** argv) {
             Check(BuildTabTooltip(L"短题", L"D:\\a.uvz") == L"短题\r\nD:\\a.uvz",
                   "fix164: short tab tooltip unchanged");
         }
+    }
+
+    // ---------- 文件关联：ProgID 注册 / 备份 / 恢复（HKCU，测完原样恢复） ----------
+    {
+        auto readUv = []() -> std::wstring {
+            wchar_t buf[512];
+            DWORD cb = sizeof(buf);
+            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Classes\\.uvz", nullptr,
+                             RRF_RT_REG_SZ, nullptr, buf, &cb) != ERROR_SUCCESS || cb == 0)
+                return std::wstring();
+            size_t len = cb / sizeof(wchar_t);
+            if (len > 0 && buf[len - 1] == L'\0') --len;
+            return std::wstring(buf, len);
+        };
+        auto readStr = [](const wchar_t* sub, const wchar_t* name) -> std::wstring {
+            wchar_t buf[1024];
+            DWORD cb = sizeof(buf);
+            if (RegGetValueW(HKEY_CURRENT_USER, sub, name, RRF_RT_REG_SZ, nullptr, buf,
+                             &cb) != ERROR_SUCCESS ||
+                cb == 0)
+                return std::wstring();
+            size_t len = cb / sizeof(wchar_t);
+            if (len > 0 && buf[len - 1] == L'\0') --len;
+            return std::wstring(buf, len);
+        };
+        std::wstring before = readUv();
+        if (before == std::wstring(kFileAssocProgId)) {
+            // 上次测试残留：先清掉，回到干净状态再测。
+            std::wstring e0;
+            SetFileAssocEnabled(false, e0);
+            before = readUv();
+        }
+        std::wstring err;
+        Check(SetFileAssocEnabled(true, err), "fileassoc: enable ok");
+        Check(FileAssocEnabled(), "fileassoc: enabled after enable");
+        Check(readUv() == std::wstring(kFileAssocProgId),
+              "fileassoc: .uvz points to FolioZ.uvz");
+        Check(readStr(L"Software\\Classes\\FolioZ.uvz", nullptr) == L"FolioZ UVZ 图书",
+              "fileassoc: ProgID display name");
+        std::wstring icon = readStr(L"Software\\Classes\\FolioZ.uvz\\DefaultIcon", nullptr);
+        Check(!icon.empty() && icon.size() > 2 && icon.compare(icon.size() - 2, 2, L",0") == 0,
+              "fileassoc: DefaultIcon ends with ,0");
+        std::wstring cmd =
+            readStr(L"Software\\Classes\\FolioZ.uvz\\shell\\open\\command", nullptr);
+        Check(cmd.find(L"\"%1\"") != std::wstring::npos,
+              "fileassoc: open command passes %1");
+        if (!before.empty())
+            Check(readStr(L"Software\\Classes\\FolioZ.uvz", L"PrevDefault") == before,
+                  "fileassoc: previous ProgID backed up");
+        Check(SetFileAssocEnabled(false, err), "fileassoc: disable ok");
+        Check(!FileAssocEnabled(), "fileassoc: disabled after disable");
+        Check(readStr(L"Software\\Classes\\FolioZ.uvz", nullptr).empty(),
+              "fileassoc: ProgID tree removed");
+        Check(readUv() == before, "fileassoc: .uvz restored to previous value");
     }
 
     std::printf("TOTAL pass=%d fail=%d\n", g_pass, g_fail);

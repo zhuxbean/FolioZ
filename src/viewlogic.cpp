@@ -4,7 +4,6 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -96,16 +95,25 @@ int FirstShownPage(int cur, int pageCount, bool dualLayout, bool firstAlone) {
     return DualGroupStartPage(DualGroupOfPage(cur, firstAlone), firstAlone);
 }
 
-std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims,
-                                int dpiX, int dpiY, bool hasDpi) {
+namespace {
+// 读数文案的公共实现：dpiSlot=true（7 参口径）时 DPI 位置恒有内容——
+// 有值写数字，未知写横杠 "-"（v3.1.5，Mars：没有 dpi 就显示横杠）；
+// dpiSlot=false（旧 5 参口径）时保持原版式样，不写 DPI 段。
+std::wstring FormatImageReadoutImpl(int seq, int total, int w, int h, bool hasDims,
+                                    double dpiX, double dpiY, bool dpiSlot) {
     if (seq < 1 || total < 1 || seq > total) return L"";
     wchar_t buf[96];
     if (hasDims && w > 0 && h > 0) {
-        if (hasDpi && dpiX > 0 && dpiY > 0) {
-            if (dpiX == dpiY)
-                swprintf_s(buf, L"%d / %d  %d*%d  %d DPI", seq, total, w, h, dpiX);
+        // DPI：横纵一致只写一个数，否则写 WxH；<=0 表示未知。
+        int dx = static_cast<int>(dpiX + 0.5);
+        int dy = static_cast<int>(dpiY + 0.5);
+        if (dx > 0 && dy > 0) {
+            if (dx == dy)
+                swprintf_s(buf, L"%d / %d  %d*%d  %ddpi", seq, total, w, h, dx);
             else
-                swprintf_s(buf, L"%d / %d  %d*%d  %dx%d DPI", seq, total, w, h, dpiX, dpiY);
+                swprintf_s(buf, L"%d / %d  %d*%d  %dx%ddpi", seq, total, w, h, dx, dy);
+        } else if (dpiSlot) {
+            swprintf_s(buf, L"%d / %d  %d*%d  -", seq, total, w, h);
         } else {
             swprintf_s(buf, L"%d / %d  %d*%d", seq, total, w, h);
         }
@@ -114,202 +122,167 @@ std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims,
     }
     return buf;
 }
+} // namespace
 
-// ---------- 页图密度（DPI）解析（v1.6.7，口径见 viewlogic.h） ----------
+std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims) {
+    return FormatImageReadoutImpl(seq, total, w, h, hasDims, 0, 0, false);
+}
+
+std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims,
+                                double dpiX, double dpiY) {
+    return FormatImageReadoutImpl(seq, total, w, h, hasDims, dpiX, dpiY, true);
+}
+
+// ---------- 源图像字节 DPI 解析（WIC 无元数据时的兜底，v3.1.5） ----------
+// 只认内嵌的真实值：找到才返回 true；未找到返回 false，绝不给默认值。
 namespace {
 
-int DensityRounded(double v) {
-    if (!(v > 0.0) || v > 100000.0) return 0;
-    long r = std::lround(v);
-    return (r >= 1 && r <= 100000) ? static_cast<int>(r) : 0;
-}
-int DensityFromPerCm(double perCm) { return DensityRounded(perCm * 2.54); }
-int DensityFromPerMeter(uint32_t ppm) {
-    if (ppm == 0) return 0;
-    return DensityRounded(static_cast<double>(ppm) * 0.0254);
-}
-uint16_t Rd16(const uint8_t* p, bool le) {
+uint16_t RdU16(const uint8_t* p, bool le) {
     return le ? static_cast<uint16_t>(p[0] | (p[1] << 8))
               : static_cast<uint16_t>((p[0] << 8) | p[1]);
 }
-uint32_t Rd32(const uint8_t* p, bool le) {
-    return le ? (uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) |
-                 (uint32_t(p[3]) << 24))
-              : ((uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) |
-                 uint32_t(p[3]));
+uint32_t RdU32(const uint8_t* p, bool le) {
+    return le ? (static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                 (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24))
+              : ((static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+                 (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]));
 }
 
-// TIFF 结构 base[0..size) 中第 frameIndex 个 IFD 的密度（EXIF 块同构）。
-bool ParseTiffIfdDensity(const uint8_t* base, size_t size, int frameIndex, int& dpiX,
-                         int& dpiY) {
-    if (!base || size < 8 || frameIndex < 0) return false;
+// TIFF IFD0 的 Resolution：XResolution 0x011A、YResolution 0x011B
+//（RATIONAL = num/den 两个 uint32）、ResolutionUnit 0x0128（SHORT：
+// 2=英寸，3=厘米，1=无单位则视为未找到）。p 指向 TIFF 头（"II*\0" /
+// "MM\0*"），EXIF 的 APP1 段去掉 "Exif\0\0" 后也是这个布局。
+bool ParseTiffDpi(const uint8_t* p, size_t n, double& dx, double& dy) {
+    if (n < 8) return false;
     bool le;
-    if (base[0] == 'I' && base[1] == 'I')
-        le = true;
-    else if (base[0] == 'M' && base[1] == 'M')
-        le = false;
-    else
-        return false;
-    if (Rd16(base + 2, le) != 42) return false; // BigTIFF(43) 不处理
-    uint32_t ifdOff = Rd32(base + 4, le);
-    for (int f = 0; f < frameIndex; ++f) {
-        if (ifdOff == 0 || static_cast<size_t>(ifdOff) + 2 > size) return false;
-        uint16_t cnt = Rd16(base + ifdOff, le);
-        size_t nextPos = static_cast<size_t>(ifdOff) + 2 + static_cast<size_t>(cnt) * 12;
-        if (nextPos + 4 > size) return false;
-        ifdOff = Rd32(base + nextPos, le);
-    }
-    if (ifdOff == 0 || static_cast<size_t>(ifdOff) + 2 > size) return false;
-    uint16_t count = Rd16(base + ifdOff, le);
-    size_t entries = static_cast<size_t>(ifdOff) + 2;
-    if (entries + static_cast<size_t>(count) * 12 > size) return false;
-    bool haveX = false, haveY = false;
-    double resX = 0.0, resY = 0.0;
-    int unit = 2; // 单位标签缺失时按 TIFF/EXIF 规范缺省作英寸
+    if (p[0] == 'I' && p[1] == 'I') le = true;
+    else if (p[0] == 'M' && p[1] == 'M') le = false;
+    else return false;
+    if (RdU16(p + 2, le) != 42) return false;
+    uint32_t ifdOff = RdU32(p + 4, le);
+    if (ifdOff + 2 > n) return false;
+    uint16_t count = RdU16(p + ifdOff, le);
+    double rx = 0, ry = 0;
+    int unit = 2; // 缺省按英寸计
+    size_t pos = static_cast<size_t>(ifdOff) + 2;
     for (uint16_t i = 0; i < count; ++i) {
-        const uint8_t* e = base + entries + static_cast<size_t>(i) * 12;
-        uint16_t tag = Rd16(e, le);
-        uint16_t type = Rd16(e + 2, le);
-        uint32_t cnt = Rd32(e + 4, le);
-        if (tag == 0x0128 && type == 3 && cnt >= 1) { // ResolutionUnit (SHORT)
-            unit = Rd16(e + 8, le);
-        } else if ((tag == 0x011A || tag == 0x011B) && type == 5 && cnt >= 1) {
-            uint32_t off = Rd32(e + 8, le); // RATIONAL 在偏移处（8 字节）
-            if (static_cast<size_t>(off) + 8 > size) continue;
-            uint32_t num = Rd32(base + off, le);
-            uint32_t den = Rd32(base + off + 4, le);
-            if (den == 0) continue;
-            if (tag == 0x011A) {
-                resX = static_cast<double>(num) / static_cast<double>(den);
-                haveX = true;
-            } else {
-                resY = static_cast<double>(num) / static_cast<double>(den);
-                haveY = true;
+        if (pos + 12 > n) break;
+        uint16_t tag = RdU16(p + pos, le);
+        uint16_t type = RdU16(p + pos + 2, le);
+        uint32_t cnt = RdU32(p + pos + 4, le);
+        const uint8_t* val = p + pos + 8;
+        if (tag == 0x011A || tag == 0x011B) {
+            // RATIONAL：count 个 num/den；只要第 1 个。8 字节存不进值域，
+            // val 字段放的是偏移。
+            if (type == 5 && cnt >= 1) {
+                uint32_t off = RdU32(val, le);
+                if (off + 8 <= n) {
+                    uint32_t num = RdU32(p + off, le);
+                    uint32_t den = RdU32(p + off + 4, le);
+                    if (den != 0) {
+                        double v = static_cast<double>(num) / den;
+                        if (tag == 0x011A) rx = v;
+                        else ry = v;
+                    }
+                }
             }
+        } else if (tag == 0x0128 && type == 3 && cnt >= 1) {
+            unit = RdU16(val, le);
         }
+        pos += 12;
     }
-    if (!haveX) return false;
-    if (unit != 2 && unit != 3) return false; // 1 = 无绝对单位，其余未定义
-    if (!haveY) resY = resX;
-    dpiX = (unit == 3) ? DensityFromPerCm(resX) : DensityRounded(resX);
-    dpiY = (unit == 3) ? DensityFromPerCm(resY) : DensityRounded(resY);
-    return dpiX > 0 && dpiY > 0;
+    if (rx <= 0 && ry <= 0) return false;
+    if (unit == 1) return false; // 无单位：数值没有物理意义
+    if (unit == 3) { // 厘米 → 英寸
+        if (rx > 0) rx *= 2.54;
+        if (ry > 0) ry *= 2.54;
+    }
+    dx = rx > 0 ? rx : ry;
+    dy = ry > 0 ? ry : rx;
+    return dx > 0 && dy > 0;
 }
 
-bool ParseJpegDensity(const uint8_t* d, size_t n, int& dpiX, int& dpiY) {
-    size_t pos = 2; // SOI 之后
-    bool haveJfif = false;
-    int jx = 0, jy = 0;
-    const uint8_t* exif = nullptr;
-    size_t exifLen = 0;
-    while (pos + 4 <= n) {
-        if (d[pos] != 0xFF) break;
-        uint8_t marker = d[pos + 1];
-        if (marker == 0xDA || marker == 0xD9) break; // SOS / EOI：元数据区结束
-        if (marker == 0xFF) {                        // 填充字节
-            ++pos;
+bool ParseJpegDpi(const uint8_t* p, size_t n, double& dx, double& dy) {
+    if (n < 4 || p[0] != 0xFF || p[1] != 0xD8) return false;
+    size_t i = 2;
+    while (i + 4 <= n) {
+        if (p[i] != 0xFF) {
+            ++i;
             continue;
         }
-        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) { // 无长度段
-            pos += 2;
+        uint8_t marker = p[i + 1];
+        if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD9)) {
+            i += 2;
             continue;
         }
-        uint32_t len = (uint32_t(d[pos + 2]) << 8) | d[pos + 3]; // 含长度字段自身
-        if (len < 2 || pos + 2 + len > n) break;
-        const uint8_t* seg = d + pos + 4;
-        size_t segLen = len - 2;
-        if (marker == 0xE0 && segLen >= 12 && std::memcmp(seg, "JFIF\0", 5) == 0) {
-            uint8_t units = seg[7];
-            uint32_t xd = (uint32_t(seg[8]) << 8) | seg[9];
-            uint32_t yd = (uint32_t(seg[10]) << 8) | seg[11];
-            if (xd > 0 && yd > 0 && units == 1) {
-                jx = DensityRounded(xd);
-                jy = DensityRounded(yd);
-                haveJfif = jx > 0 && jy > 0;
-            } else if (xd > 0 && yd > 0 && units == 2) {
-                jx = DensityFromPerCm(xd);
-                jy = DensityFromPerCm(yd);
-                haveJfif = jx > 0 && jy > 0;
+        if (marker == 0xDA) break; // SOS：头部信息已齐
+        size_t segLen = (static_cast<size_t>(p[i + 2]) << 8) | p[i + 3];
+        if (segLen < 2 || i + 2 + segLen > n) break;
+        if (marker == 0xE0 && segLen >= 16 && std::memcmp(p + i + 4, "JFIF\0", 5) == 0) {
+            uint8_t units = p[i + 11];
+            int xd = (p[i + 12] << 8) | p[i + 13];
+            int yd = (p[i + 14] << 8) | p[i + 15];
+            if (units == 1 && xd > 0 && yd > 0) {
+                dx = xd;
+                dy = yd;
+                return true;
             }
-            // units==0：只有长宽比，无绝对密度——不算数，继续看 EXIF
-        } else if (marker == 0xE1 && segLen > 6 && std::memcmp(seg, "Exif\0\0", 6) == 0 &&
-                   !exif) {
-            exif = seg + 6;
-            exifLen = segLen - 6;
+            if (units == 2 && xd > 0 && yd > 0) {
+                dx = xd * 2.54;
+                dy = yd * 2.54;
+                return true;
+            }
         }
-        pos += 2 + len;
+        if (marker == 0xE1 && segLen >= 8 && std::memcmp(p + i + 4, "Exif\0\0", 6) == 0) {
+            if (ParseTiffDpi(p + i + 10, segLen - 8, dx, dy)) return true;
+        }
+        i += 2 + segLen;
     }
-    if (haveJfif) { // JFIF 与 EXIF 冲突时取 JFIF
-        dpiX = jx;
-        dpiY = jy;
-        return true;
-    }
-    if (exif) return ParseTiffIfdDensity(exif, exifLen, 0, dpiX, dpiY);
     return false;
 }
 
-bool ParsePngDensity(const uint8_t* d, size_t n, int& dpiX, int& dpiY) {
-    size_t pos = 8; // 签名之后
+bool ParsePngDpi(const uint8_t* p, size_t n, double& dx, double& dy) {
+    static const uint8_t kSig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    if (n < 8 || std::memcmp(p, kSig, 8) != 0) return false;
+    size_t pos = 8;
     while (pos + 8 <= n) {
-        uint32_t len = Rd32(d + pos, false);
-        const uint8_t* type = d + pos + 4;
-        if (std::memcmp(type, "pHYs", 4) == 0) {
-            if (len < 9 || pos + 8 + 9 > n) return false;
-            const uint8_t* p = d + pos + 8;
-            if (p[8] != 1) return false; // unit=0 只有长宽比
-            dpiX = DensityFromPerMeter(Rd32(p, false));
-            dpiY = DensityFromPerMeter(Rd32(p + 4, false));
-            return dpiX > 0 && dpiY > 0;
+        uint32_t len = (static_cast<uint32_t>(p[pos]) << 24) |
+                       (static_cast<uint32_t>(p[pos + 1]) << 16) |
+                       (static_cast<uint32_t>(p[pos + 2]) << 8) | p[pos + 3];
+        if (pos + 12 + len > n) break;
+        const uint8_t* type = p + pos + 4;
+        const uint8_t* data = p + pos + 8;
+        if (std::memcmp(type, "pHYs", 4) == 0 && len >= 9 && data[8] == 1) {
+            uint32_t px = (static_cast<uint32_t>(data[0]) << 24) |
+                          (static_cast<uint32_t>(data[1]) << 16) |
+                          (static_cast<uint32_t>(data[2]) << 8) | data[3];
+            uint32_t py = (static_cast<uint32_t>(data[4]) << 24) |
+                          (static_cast<uint32_t>(data[5]) << 16) |
+                          (static_cast<uint32_t>(data[6]) << 8) | data[7];
+            if (px > 0 && py > 0) {
+                dx = px * 0.0254; // 像素/米 → DPI
+                dy = py * 0.0254;
+                return true;
+            }
+        } else if (std::memcmp(type, "IEND", 4) == 0) {
+            break;
         }
-        if (std::memcmp(type, "IDAT", 4) == 0 || std::memcmp(type, "IEND", 4) == 0)
-            return false; // pHYs 必在 IDAT 之前
-        if (static_cast<size_t>(len) > n) return false; // 损坏的长度字段
-        pos += 12 + static_cast<size_t>(len);
+        pos += 12 + len;
     }
     return false;
-}
-
-bool ParseBmpDensity(const uint8_t* d, size_t n, int& dpiX, int& dpiY) {
-    if (n < 46) return false;
-    if (Rd32(d + 14, true) < 40) return false; // OS/2 core header 无 ppm 字段
-    int32_t ppmX = static_cast<int32_t>(Rd32(d + 38, true));
-    int32_t ppmY = static_cast<int32_t>(Rd32(d + 42, true));
-    if (ppmX <= 0) return false;
-    if (ppmY <= 0) ppmY = ppmX;
-    dpiX = DensityFromPerMeter(static_cast<uint32_t>(ppmX));
-    dpiY = DensityFromPerMeter(static_cast<uint32_t>(ppmY));
-    return dpiX > 0 && dpiY > 0;
 }
 
 } // namespace
 
-bool ParseTiffDensity(const uint8_t* data, size_t size, int frameIndex, int& dpiX,
-                      int& dpiY) {
-    dpiX = dpiY = 0;
-    if (!data) return false;
-    return ParseTiffIfdDensity(data, size, frameIndex, dpiX, dpiY);
-}
-
-bool ParseImageDensity(const uint8_t* data, size_t size, int& dpiX, int& dpiY) {
-    dpiX = dpiY = 0;
-    if (!data || size < 8) return false;
-    if (data[0] == 0xFF && data[1] == 0xD8) return ParseJpegDensity(data, size, dpiX, dpiY);
-    static const uint8_t kPngSig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-    if (std::memcmp(data, kPngSig, 8) == 0) return ParsePngDensity(data, size, dpiX, dpiY);
-    if (data[0] == 'B' && data[1] == 'M') return ParseBmpDensity(data, size, dpiX, dpiY);
-    if ((data[0] == 'I' && data[1] == 'I') || (data[0] == 'M' && data[1] == 'M'))
-        return ParseTiffDensity(data, size, 0, dpiX, dpiY);
+bool ParseImageDpiFromBytes(const std::vector<uint8_t>& bytes, double& dpiX, double& dpiY) {
+    if (bytes.empty()) return false;
+    const uint8_t* p = bytes.data();
+    size_t n = bytes.size();
+    if (ParseJpegDpi(p, n, dpiX, dpiY)) return true;
+    if (ParsePngDpi(p, n, dpiX, dpiY)) return true;
+    // 裸 TIFF（"II*\0" / "MM\0*" 开头）直接按 IFD 解析。
+    if (ParseTiffDpi(p, n, dpiX, dpiY)) return true;
     return false;
-}
-
-// ---------- 状态栏读数分栏几何（v1.6.7） ----------
-int StatusReadoutPartStart(int statusWidth, int minStart, int textWidth, int textInset,
-                           int rightMargin) {
-    if (statusWidth <= 0) return 0;
-    int want = statusWidth - rightMargin - textInset - (textWidth > 0 ? textWidth : 0);
-    if (want < minStart) want = minStart;
-    if (want > statusWidth) want = statusWidth;
-    return want;
 }
 
 std::wstring BuildTabTooltip(const std::wstring& title, const std::wstring& path) {
@@ -389,6 +362,8 @@ ReaderSettings LoadSettings(const std::wstring& iniPath) {
     // 设置里重新勾开并被持久化）。SaveSettings 每次都补写标记键。
     bool tocMigrated = IniGetInt(iniPath, L"View", L"TocPageV166", 0) != 0;
     s.tocShowPage = tocMigrated && IniGetInt(iniPath, L"View", L"TocShowPage", 0) != 0;
+    s.explorerShell = IniGetInt(iniPath, L"View", L"ExplorerShell", 0) != 0;
+    s.fileAssoc = IniGetInt(iniPath, L"View", L"FileAssoc", 0) != 0;
     s.hiddenTbCmds = IniGetString(iniPath, L"View", L"HiddenTbCmds", L"");
     int ov = IniGetInt(iniPath, L"Ocr", L"Variant", 0);
     s.ocrVariant = (ov >= 0 && ov <= 3) ? ov : 0;
@@ -422,6 +397,8 @@ bool SaveSettings(const std::wstring& iniPath, const ReaderSettings& s) {
     ok &= IniSetInt(iniPath, L"Pipe", L"AlphaBg", s.alphaBg);
     ok &= IniSetInt(iniPath, L"View", L"TocShowPage", s.tocShowPage ? 1 : 0);
     ok &= IniSetInt(iniPath, L"View", L"TocPageV166", 1); // v1.6.6 迁移标记（见 LoadSettings）
+    ok &= IniSetInt(iniPath, L"View", L"ExplorerShell", s.explorerShell ? 1 : 0);
+    ok &= IniSetInt(iniPath, L"View", L"FileAssoc", s.fileAssoc ? 1 : 0);
     ok &= IniSetString(iniPath, L"View", L"HiddenTbCmds", s.hiddenTbCmds);
     ok &= IniSetInt(iniPath, L"Ocr", L"Variant", s.ocrVariant);
     return ok;
@@ -816,5 +793,114 @@ std::vector<size_t> BookmarkIndicesForBook(const std::vector<BookmarkItem>& item
     std::vector<size_t> out;
     for (size_t i = 0; i < items.size(); ++i)
         if (items[i].bookPath == bookPath) out.push_back(i);
+    return out;
+}
+
+// ---------- 剪贴板导入（v3.1.6） ----------
+namespace {
+
+// datcodec 的 Trim/SplitLines 在其匿名命名空间，不跨文件；这里自备一份。
+std::wstring ClipTrim(const std::wstring& s) {
+    size_t b = s.find_first_not_of(L" \t");
+    if (b == std::wstring::npos) return L"";
+    size_t e = s.find_last_not_of(L" \t");
+    return s.substr(b, e - b + 1);
+}
+
+std::vector<std::wstring> ClipSplitLines(const std::wstring& text) {
+    std::vector<std::wstring> lines;
+    std::wstring cur;
+    auto flush = [&]() {
+        if (!cur.empty()) {
+            lines.push_back(cur);
+            cur.clear();
+        }
+    };
+    for (wchar_t ch : text) {
+        if (ch == L'\r' || ch == L'\n') flush();
+        else cur.push_back(ch);
+    }
+    flush();
+    return lines;
+}
+
+} // namespace
+
+// 剪贴板键 → FolioZ 键。映射口径来自显SS v6.0.3 的两条路径：
+// formatBookInfo 的固定 10 字段（书名、ss号、作者、出版社、出版日期、ISBN号、
+// 页数、中图分类号、dxNumber、URL）与 GetBookInfoByHtml 从详情页 dd/li 行
+// 抓的标签（冒号前原文，如 内容简介）；复制模式会跳过「内容提要」标签的行，
+// 但标成「内容简介」的行会原样进剪贴板，故 内容简介 / 内容提要 / 摘要
+// 三种写法都认到 内容提要（冒号、等号两种分隔符都认）。
+// 映射表之外的键：恰好等于 16 个已知键之一的直通，其余忽略；
+// ISBN号 / URL 在 FolioZ 的 16 键之外，按未知键原样保留（保存时写回）。
+std::vector<std::wstring> ParseClipboardBookInfo(const std::wstring& text, BookInfoData& out) {
+    static const std::pair<const wchar_t*, const wchar_t*> kKeyMap[] = {
+        {L"书名", L"书名"},
+        {L"ss号", L"SS号"},
+        {L"SS号", L"SS号"},
+        {L"作者", L"作者"},
+        {L"出版社", L"出版社"},
+        {L"出版日期", L"出版日期"},
+        {L"页数", L"页数"},
+        {L"主题词", L"主题词"},
+        {L"中图分类号", L"中图法分类号"},
+        {L"dxNumber", L"DX号"},
+        {L"DX号", L"DX号"},
+        {L"内容简介", L"内容提要"},
+        {L"内容提要", L"内容提要"},
+        {L"摘要", L"内容提要"},
+        {L"ISBN号", L"ISBN号"},
+        {L"ISBN", L"ISBN号"},
+        {L"URL", L"URL"},
+    };
+    std::vector<std::wstring> imported;
+    for (const auto& rawLine : ClipSplitLines(text)) {
+        std::wstring line = ClipTrim(rawLine);
+        if (line.empty()) continue;
+        if (line.front() == L'[') continue; // [General Information] 等节头行
+        size_t sep = std::wstring::npos; // 第一个分隔符：全角冒号 / 半角冒号 / 等号
+        for (size_t i = 0; i < line.size(); ++i) {
+            wchar_t c = line[i];
+            if (c == L'：' || c == L':' || c == L'=') { sep = i; break; }
+        }
+        if (sep == std::wstring::npos) continue;
+        std::wstring key = ClipTrim(line.substr(0, sep));
+        std::wstring val = ClipTrim(line.substr(sep + 1));
+        if (key.empty() || val.empty()) continue;
+        std::wstring target;
+        bool found = false;
+        for (const auto& m : kKeyMap) {
+            if (key == m.first) { target = m.second; found = true; break; }
+        }
+        if (!found) { // 映射表之外：恰好是 16 个已知键之一的直通
+            for (const auto& k : KnownInfoKeys()) {
+                if (key == k) { target = k; found = true; break; }
+            }
+        }
+        if (!found) continue;
+        InfoSetKey(out, target, val);
+        if (std::find(imported.begin(), imported.end(), target) == imported.end())
+            imported.push_back(target);
+    }
+    return imported;
+}
+
+// 内容提要多行框的值写回前折成单行（v3.1.6）：\r\n 折成一个空格，
+// 单独的 \r 或 \n 各折成一个空格。
+std::wstring FlattenBookInfoValue(const std::wstring& v) {
+    std::wstring out;
+    out.reserve(v.size());
+    for (size_t i = 0; i < v.size(); ++i) {
+        wchar_t c = v[i];
+        if (c == L'\r') {
+            if (i + 1 < v.size() && v[i + 1] == L'\n') ++i;
+            out.push_back(L' ');
+        } else if (c == L'\n') {
+            out.push_back(L' ');
+        } else {
+            out.push_back(c);
+        }
+    }
     return out;
 }

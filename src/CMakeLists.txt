@@ -14,9 +14,9 @@ add_library(miniz STATIC third_party/miniz/miniz.c)
 target_include_directories(miniz PUBLIC third_party/miniz)
 
 
-add_library(uvzcore STATIC cpconv.cpp datcodec.cpp booksource.cpp ziputil.cpp health.cpp pdfexport.cpp viewlogic.cpp imgpipe.cpp zipcrypto.cpp mediasource.cpp ocr.cpp ocrpipe.cpp ocrort.cpp ocrbatch.cpp ocrpdf.cpp nettoc.cpp)
+add_library(uvzcore STATIC cpconv.cpp datcodec.cpp booksource.cpp ziputil.cpp health.cpp pdfexport.cpp viewlogic.cpp imgpipe.cpp zipcrypto.cpp mediasource.cpp ocr.cpp ocrpipe.cpp ocrort.cpp ocrbatch.cpp ocrpdf.cpp nettoc.cpp fileassoc.cpp)
 target_include_directories(uvzcore PUBLIC .)
-target_link_libraries(uvzcore PUBLIC miniz windowscodecs ole32 advapi32 shlwapi winhttp)
+target_link_libraries(uvzcore PUBLIC miniz windowscodecs ole32 advapi32 shlwapi winhttp shell32)
 
 # .rc 资源（程序图标）：本工具链无 rc.exe，用 llvm-rc。
 find_program(UVZ_RC_COMPILER NAMES llvm-rc rc)
@@ -45,7 +45,7 @@ endif()
 # asm.v1 命名空间（ms_asmv1:level 等），真机 SxS 校验直接拒绝启动
 # （2026-12-04「并行配置不正确」回归）。/MANIFEST:NO 关掉 lld-link 的
 # 缺省清单嵌入，避免与 .rc 里这份重复。
-add_executable(uvzreader WIN32 main.cpp app.rc)
+add_executable(uvzreader WIN32 main.cpp thumbreg.cpp app.rc)
 if(UVZ_RC_COMPILER)
     # .res 须标 EXTERNAL_OBJECT 才会被当作链接输入（否则只算顺序依赖）。
     set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/version.res
@@ -54,7 +54,7 @@ if(UVZ_RC_COMPILER)
 endif()
 target_link_options(uvzreader PRIVATE "/MANIFEST:NO")
 target_link_libraries(uvzreader PRIVATE uvzcore
-    ole32 uuid windowscodecs comdlg32 comctl32 shell32 shlwapi gdiplus msimg32)
+    ole32 uuid windowscodecs comdlg32 comctl32 shell32 shlwapi gdiplus msimg32 uxtheme)
 
 # 缩放框选区探针（调试专用，缺省关）：开启后产物带状态采样日志
 # （zoomprobe.log），仅供 Wine 下定位选区问题，禁止带此选项交付。
@@ -94,3 +94,22 @@ endif()
 
 add_executable(uvztests tests/tests.cpp)
 target_link_libraries(uvztests PRIVATE uvzcore)
+
+# 资源管理器集成（缩略图 + 悬停书目信息）：COM in-proc server DLL，
+# 与主程序开关共用。仅 .uvz，不碰 .pdf；HKCU per-user 注册，无需管理员。
+# DLL 不链主程序逻辑（thumbcore 是 zipread/cover/infotip + zipcrypto +
+# datcodec + cpconv 的独立复刻/复用，只读包、不写盘、不联网），
+# 不拖 WinRT（PDF 渲染不需要）。
+add_library(thumbcore STATIC
+    thumb/zipread.cpp thumb/cover.cpp thumb/infotip.cpp
+    zipcrypto.cpp datcodec.cpp cpconv.cpp)
+target_include_directories(thumbcore PUBLIC . third_party/miniz)
+target_link_libraries(thumbcore PUBLIC miniz windowscodecs ole32 shlwapi advapi32)
+
+add_library(FolioZThumb SHARED thumb/thumb.cpp thumb/thumb.def)
+target_link_libraries(FolioZThumb PRIVATE thumbcore windowscodecs ole32 uuid shlwapi advapi32)
+target_link_options(FolioZThumb PRIVATE "/MANIFEST:NO")
+
+# thumbtest：DLL 离线测试程序（不随产品发布），见 thumb/thumbtest.cpp。
+add_executable(thumbtest thumb/thumbtest.cpp)
+target_link_libraries(thumbtest PRIVATE thumbcore ole32 uuid shlwapi advapi32)

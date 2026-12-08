@@ -1,10 +1,10 @@
 # dat 格式规格（WP0 定版）
 
-适用范围：原版阅读器生态的 UVZ/ZIP 包内成员 `BookContents.dat`（目录）与 `BookInfo.dat`（书目），以及包内页图命名规则。本规格是新版阅读器 DatCodec、包体检、资源管理器插件三方共用的唯一口径。
+适用范围：原版阅读器 生态的 UVZ/ZIP 包内成员 `BookContents.dat`（目录）与 `BookInfo.dat`（书目），以及包内页图命名规则。本规格是新版阅读器 DatCodec、包体检、资源管理器插件三方共用的唯一口径。
 
 证据来源（均为已核材料，非推测）：
 
-- 原版阅读器解包镜像的静态反汇编（关键地址：目录加载 0x4011A0、行迭代器 0x401390、单行解析 0x401080、全程序唯一解压助手 0x44D340、zlib `uncompress` 0x4D1140）；
+- 原版阅读器 解包镜像的静态反汇编（关键地址：目录加载 0x4011A0、行迭代器 0x401390、单行解析 0x401080、全程序唯一解压助手 0x44D340、zlib `uncompress` 0x4D1140）；
 - 真实样本 BookContents.dat（267 条）与 BookInfo.dat 各一份（本地留存，未随本仓库附带）；
 - 自建库下载助手源码 `Bookmark::writeBookcontents`、`BookIntegrity.cpp`、`DownloadControl.cpp`（页图命名全生态统一口径）。
 
@@ -174,7 +174,7 @@
 
 已定（静态）：BookContents 第 3 字段经 atoi 后原值入树，解析器层无任何加减换算。
 
-实测回填（2026-12-04，Judy 在原版阅读器中打开 `files/test-wp0.uvz` 实测通过）：
+实测回填（2026-12-04，Judy 在原版阅读器 中打开 `files/test-wp0.uvz` 实测通过）：
 
 - 目录树层级与中文标题显示正确，助手常量头构造的 BookContents.dat 可被原版正常解析；
 - 点击目录节点跳转：**页码 2 落在标签 `BODY 000002` 页、页码 5 落在标签 `BODY 000005` 页**——即目录页码 N 直接定位正文段 `%06d` 号为 N 的那一页，**不叠加封面/前言/目录等前置段（cov/bok/leg/fow/!00）的页数**，也不做 ±1 换算。

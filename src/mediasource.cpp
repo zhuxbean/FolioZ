@@ -5,15 +5,12 @@
 
 #include <algorithm>
 #include <cctype>
-#include <map>
-#include <utility>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include "cpconv.h" // EncodeUtf8
 #include "miniz.h"
-#include "viewlogic.h" // ParseTiffDensity（v1.6.7 TIFF 密度探查）
 #include "ziputil.h" // ReadWholeFileBytes
 
 namespace {
@@ -63,33 +60,6 @@ public:
     IWICImagingFactory* factory = nullptr;
     IWICBitmapDecoder* decoder = nullptr;
     bool comOwned = false; // 本对象 CoInitialize 过且需配平 Uninitialize
-    std::wstring path;     // v1.6.7：密度探查需按帧走查原文件 IFD 链
-    mutable bool densityScanned = false;
-    mutable std::map<size_t, std::pair<int, int>> frameDensity; // 帧 -> (dpiX, dpiY)
-
-    // 密度只认原文件各帧 IFD 的 XResolution 标签：首次探查时整文件
-    // 读入一次、逐帧走查并缓存。ReadPage 转码出的 PNG 字节不作数
-    // （转码分辨率是 WIC 参数，不是文件元数据）。文件读不到或该帧
-    // 无标签一律 None，绝不让上层去解析转码字节。
-    DensityProbe ProbePageDensity(size_t seqIndex, int& outDpiX, int& outDpiY) override {
-        if (!densityScanned) {
-            densityScanned = true;
-            std::vector<uint8_t> bytes;
-            if (!path.empty() && ReadWholeFileBytes(path, bytes) && !bytes.empty()) {
-                for (size_t i = 0; i < pages.size(); ++i) {
-                    int dx = 0, dy = 0;
-                    if (ParseTiffDensity(bytes.data(), bytes.size(), static_cast<int>(i),
-                                         dx, dy))
-                        frameDensity[i] = {dx, dy};
-                }
-            }
-        }
-        auto it = frameDensity.find(seqIndex);
-        if (it == frameDensity.end()) return DensityProbe::None;
-        outDpiX = it->second.first;
-        outDpiY = it->second.second;
-        return DensityProbe::Has;
-    }
 
     ~TiffBook() override {
         if (decoder) decoder->Release();
@@ -170,7 +140,6 @@ std::unique_ptr<Book> OpenTiffBook(const std::wstring& path, std::wstring& err) 
     AddFlatPages(*book, static_cast<int>(frames), L".tif");
     FillFallbackToc(*book);
     book->title = FileBaseTitle(path);
-    book->path = path;
     return book;
 }
 
@@ -339,11 +308,12 @@ public:
         return outW > 0 && outH > 0;
     }
 
-    // PDF 页没有文件自带的密度元数据（150 是本程序的渲染参数，
-    // 不是文件属性）——明确 None，读数不显示 DPI 段（v1.6.7）。
-    DensityProbe ProbePageDensity(size_t /*seqIndex*/, int& /*outDpiX*/,
-                                  int& /*outDpiY*/) override {
-        return DensityProbe::None;
+    // 页图 DPI（状态栏读数用）：读数尺寸即 150 DPI 渲染产物，DPI 与之
+    // 一致；不是原书扫描 DPI，探尺寸与渲染共用 DestWidth 公式是前提。
+    bool ProbePageDpi(size_t seqIndex, double& outX, double& outY) override {
+        if (seqIndex >= pages.size()) return false;
+        outX = outY = 150.0;
+        return true;
     }
 
     bool AsyncRenderBacked() override { return static_cast<bool>(g_pdfAsyncHost.request); }

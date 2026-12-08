@@ -37,17 +37,10 @@ public:
         return false;
     }
 
-    // 页图密度（DPI）元数据探查（v1.6.7，状态栏读数用）。三态：
-    // - Unknown：本来源的 ReadPage 返回的是页图文件原始字节，调用方
-    //   可自行按文件头解析（ZIP/文件夹来源的缺省口径）；
-    // - Has：已从来源自身元数据取得密度（outDpiX/outDpiY 有效）；
-    // - None：确定无密度可报——ReadPage 返回的是渲染/转码字节（其
-    //   内嵌分辨率是转码参数而非文件元数据，报出来即编造），或来源
-    //   自查后确认该页无密度标签。调用方不得再对该页字节做解析。
-    enum class DensityProbe { Unknown, Has, None };
-    virtual DensityProbe ProbePageDensity(size_t /*seqIndex*/, int& /*outDpiX*/,
-                                          int& /*outDpiY*/) {
-        return DensityProbe::Unknown;
+    // 页图 DPI（状态栏读数用）：PDF 按 150 渲染 DPI；图像页由文件元数据定，
+    // 基类不提供时由 WIC 探查。返回 true 时 outX/outY 为横/纵 DPI。
+    virtual bool ProbePageDpi(size_t /*seqIndex*/, double& /*outX*/, double& /*outY*/) {
+        return false;
     }
 
     // 本来源的页像素走异步渲染通道（视图先占位、完成回调后贴图）：

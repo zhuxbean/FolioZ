@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <uxtheme.h>
+#include <vsstyle.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -28,6 +30,7 @@
 #include "booksource.h"
 #include "cpconv.h"
 #include "datcodec.h"
+#include "fileassoc.h"
 #include "health.h"
 #include "imgpipe.h"
 #include "mediasource.h"
@@ -37,6 +40,7 @@
 #include "ocrort.h"
 #include "ocrpdf.h"
 #include "pdfexport.h"
+#include "thumbreg.h"
 #include "viewlogic.h"
 #include "ziputil.h"
 #ifndef UVZ_NO_PDFWINRT
@@ -47,7 +51,10 @@
 namespace {
 
 const wchar_t* kAppTitle = L"FolioZ"; // v1.4.1 定名（原占位名「新版UVZ阅读器」）
-const wchar_t* kAppVersion = L"1.6.7"; // 与 version.rc 的 VERSIONINFO 同步
+const wchar_t* kAppVersion = L"3.1.6"; // 与 version.rc 的 VERSIONINFO 同步
+// 单实例转发魔数（WM_COPYDATA 的 dwData）：第二个进程把书路径传给首实例时
+// 的口令，防其它程序误发 COPYDATA 被当成开书请求。
+constexpr ULONG_PTR kSingleInstanceMagic = 0xF01D5A;
 const int kPanelWidth = 268;
 const int kThumbW = 208;
 const int kAppIconId = 1; // app.rc 中的图标资源 ID
@@ -83,7 +90,7 @@ HINSTANCE g_inst = nullptr;
 HWND g_main = nullptr, g_tree = nullptr, g_view = nullptr, g_status = nullptr;
 HWND g_toolbar = nullptr, g_tabs = nullptr, g_thumbs = nullptr, g_bmList = nullptr;
 HWND g_segCombo = nullptr, g_pageEdit = nullptr, g_pageUnit = nullptr, g_goBtn = nullptr;
-const int kPageUnitW96 = 76; // 页码单元宽 96 DPI 基线（原版紧凑单框比例，v1.4.1）
+const int kPageUnitW96 = 76; // 页码单元宽 96 DPI 基线（原版阅读器 紧凑单框比例，v1.4.1）
 HWND g_zoomCombo = nullptr, g_zoomEdit = nullptr; // 缩放组合框本体与它的编辑子窗
 HWND g_zoomDisp = nullptr; // 缩放显示态（自绘只读，v1.4.1 兜底形态）：常态占槽位，真组合框仅交互时亮出
 ZoomBoxState g_zoomState = ZoomBoxState::Display; // Display 时真组合框必隐藏（选区无从显示的不变量）
@@ -246,14 +253,8 @@ std::list<int> g_bmpLru; // 前 = 最近使用
 size_t g_bmpCacheBytes = 0;
 const size_t kBmpCacheMaxBytes = 192u * 1024 * 1024;
 const size_t kBmpCacheMaxPages = 16;
-// 未旋转的原始尺寸 + 文件自带密度（v1.6.7：hasDpi=false 表示该页
-// 无密度元数据，读数不显示 DPI 段；dpi 只来自文件元数据，不估算）。
-struct PageDimsInfo {
-    int w = 0, h = 0;
-    int dpiX = 0, dpiY = 0;
-    bool hasDpi = false;
-};
-std::map<int, PageDimsInfo> g_dimsCache;
+std::map<int, std::pair<int, int>> g_dimsCache; // 未旋转的原始尺寸
+std::map<int, std::pair<double, double>> g_dpiCache; // 页图 DPI（横，纵），状态栏读数用
 
 
 
@@ -1102,44 +1103,40 @@ bool DecodePageImage(const std::vector<uint8_t>& bytes, HBITMAP& outBmp, int& ou
     return true;
 }
 
-// 探尺寸 + 密度（不解码像素），结果进 g_dimsCache。密度口径
-// （v1.6.7）：先问来源自身的 ProbePageDensity——Has 直接采用；
-// None 明确无密度（渲染/转码源，禁止解析其字节）；Unknown（页图
-// 文件原始字节来源）才对 ReadPage 的字节走 ParseImageDensity。
-static bool ProbePageInfo(int idx, PageDimsInfo& out) {
+// 页图 DPI（状态栏读数用）：WIC 读文件元数据分辨率（JFIF 密度 / PNG
+// pHYs / TIFF Resolution）；无元数据时 WIC 报 96——扫描页没有 96 DPI
+// 的，视为未知。v3.1.5：未知不再按扫描惯例取 300（那是编造的数字，
+// Mars：没有 dpi 就显示横杠）；归一化为 0 表示未知，调用方先试字节
+// 解析兜底（ParseImageDpiFromBytes），仍无则状态栏显示 "-"。
+// v3.1.4 修：96→未知的归一化必须在 WIC 值进缓存前做——否则
+// ProbePageDimsRaw 顺带缓存的 96 会绕过 ProbePageDpiRaw 的归一化，
+// 状态栏会直接显示 96dpi。
+static void NormalizeUnknownDpi(double& dx, double& dy) {
+    if (std::fabs(dx - 96.0) < 0.5 && std::fabs(dy - 96.0) < 0.5) {
+        dx = dy = 0.0; // 未知
+    }
+}
+
+// 仅探尺寸（不解码像素），连续/缩略图布局用。
+bool ProbePageDimsRaw(int idx, int& outW, int& outH) {
     auto it = g_dimsCache.find(idx);
     if (it != g_dimsCache.end()) {
-        out = it->second;
+        outW = it->second.first;
+        outH = it->second.second;
         return true;
     }
-    if (!g_book) return false;
-    PageDimsInfo info;
-    if (g_book->ProbePageSize(static_cast<size_t>(idx), info.w, info.h)) {
+    if (g_book && g_book->ProbePageSize(static_cast<size_t>(idx), outW, outH)) {
         // 免解码尺寸（PDF 按 MediaBox×渲染 DPI 推算）：布局/缩略图度量
         // 逐页探尺寸时绝不触发整页渲染——这是打开大 PDF 不再卡死的关键。
-        int dx = 0, dy = 0;
-        if (g_book->ProbePageDensity(static_cast<size_t>(idx), dx, dy) ==
-            Book::DensityProbe::Has) {
-            info.dpiX = dx;
-            info.dpiY = dy;
-            info.hasDpi = true;
-        }
-        g_dimsCache[idx] = info;
-        out = info;
+        g_dimsCache[idx] = {outW, outH};
+        double pdx = 0, pdy = 0;
+        if (g_book->ProbePageDpi(static_cast<size_t>(idx), pdx, pdy))
+            g_dpiCache[idx] = {pdx, pdy};
         return true;
     }
-    if (!g_wic) return false;
+    if (!g_book || !g_wic) return false;
     std::vector<uint8_t> bytes;
     if (!g_book->ReadPage(static_cast<size_t>(idx), bytes) || bytes.empty()) return false;
-    int dx = 0, dy = 0;
-    Book::DensityProbe dp = g_book->ProbePageDensity(static_cast<size_t>(idx), dx, dy);
-    if (dp == Book::DensityProbe::Has) {
-        info.dpiX = dx;
-        info.dpiY = dy;
-        info.hasDpi = true;
-    } else if (dp == Book::DensityProbe::Unknown) {
-        info.hasDpi = ParseImageDensity(bytes.data(), bytes.size(), info.dpiX, info.dpiY);
-    }
     IStream* stream = SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size()));
     if (!stream) return false;
     IWICBitmapDecoder* decoder = nullptr;
@@ -1152,22 +1149,83 @@ static bool ProbePageInfo(int idx, PageDimsInfo& out) {
     if (FAILED(hr) || !frame) return false;
     UINT w = 0, h = 0;
     frame->GetSize(&w, &h);
+    // 顺带取文件元数据 DPI（状态栏读数用）：JFIF 密度 / PNG pHYs /
+    // TIFF Resolution；无元数据时 WIC 报 96，见 NormalizeUnknownDpi。
+    // WIC 无值时直接解析源字节兜底（JFIF/EXIF/pHYs），仍无则记未知
+    // （0,0），与 ProbePageDpiRaw 同一口径。
+    double fdx = 0, fdy = 0;
+    if (SUCCEEDED(frame->GetResolution(&fdx, &fdy)) && fdx > 0 && fdy > 0)
+        NormalizeUnknownDpi(fdx, fdy);
+    if (fdx <= 0 || fdy <= 0) {
+        double bx = 0, by = 0;
+        if (ParseImageDpiFromBytes(bytes, bx, by)) {
+            fdx = bx;
+            fdy = by;
+        } else {
+            fdx = fdy = 0.0;
+        }
+    }
+    g_dpiCache[idx] = {fdx, fdy};
     frame->Release();
     if (w == 0 || h == 0) return false;
-    info.w = static_cast<int>(w);
-    info.h = static_cast<int>(h);
-    g_dimsCache[idx] = info;
-    out = info;
+    g_dimsCache[idx] = {static_cast<int>(w), static_cast<int>(h)};
+    outW = static_cast<int>(w);
+    outH = static_cast<int>(h);
     return true;
 }
 
-// 仅探尺寸（不解码像素），连续/缩略图布局用。
-bool ProbePageDimsRaw(int idx, int& outW, int& outH) {
-    PageDimsInfo info;
-    if (!ProbePageInfo(idx, info)) return false;
-    outW = info.w;
-    outH = info.h;
-    return true;
+// 探页图 DPI（状态栏读数用）：优先用书源自报（PDF 为 150 渲染 DPI），
+// 其次用 WIC 读文件元数据分辨率；无元数据时 WIC 报 96，归一化见
+// NormalizeUnknownDpi（定义在 ProbePageDimsRaw 之前），再试字节解析
+// 兜底（ParseImageDpiFromBytes）；仍无返回 false（未知，调用方显示
+// 横杠 "-"）。v3.1.5：不再取 300。
+bool ProbePageDpiRaw(int idx, double& dpiX, double& dpiY) {
+    auto it = g_dpiCache.find(idx);
+    if (it != g_dpiCache.end()) {
+        dpiX = it->second.first;
+        dpiY = it->second.second;
+        return dpiX > 0 && dpiY > 0;
+    }
+    if (g_book) {
+        double pdx = 0, pdy = 0;
+        if (g_book->ProbePageDpi(static_cast<size_t>(idx), pdx, pdy) && pdx > 0 && pdy > 0) {
+            g_dpiCache[idx] = {pdx, pdy};
+            dpiX = pdx;
+            dpiY = pdy;
+            return true;
+        }
+    }
+    if (!g_book || !g_wic) return false;
+    std::vector<uint8_t> bytes;
+    if (!g_book->ReadPage(static_cast<size_t>(idx), bytes) || bytes.empty()) return false;
+    IStream* stream = SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size()));
+    if (!stream) return false;
+    IWICBitmapDecoder* decoder = nullptr;
+    HRESULT hr = g_wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+    stream->Release();
+    if (FAILED(hr) || !decoder) return false;
+    IWICBitmapFrameDecode* frame = nullptr;
+    hr = decoder->GetFrame(0, &frame);
+    decoder->Release();
+    if (FAILED(hr) || !frame) return false;
+    double dx = 0, dy = 0;
+    bool has = SUCCEEDED(frame->GetResolution(&dx, &dy)) && dx > 0 && dy > 0;
+    frame->Release();
+    if (has) NormalizeUnknownDpi(dx, dy);
+    if (dx <= 0 || dy <= 0) {
+        // WIC 无元数据（报 96 或取不到）：直接解析源字节兜底。
+        double bx = 0, by = 0;
+        if (ParseImageDpiFromBytes(bytes, bx, by)) {
+            dx = bx;
+            dy = by;
+        } else {
+            dx = dy = 0.0;
+        }
+    }
+    g_dpiCache[idx] = {dx, dy};
+    dpiX = dx;
+    dpiY = dy;
+    return dx > 0 && dy > 0;
 }
 
 // 显示尺寸（参数为显示页下标）：管线关 = 源页解码尺寸（含旋转宽高互换）；
@@ -1427,24 +1485,25 @@ void DoExportImages();
 
 // ---------- 状态栏 ----------
 // 分栏：0 页码 / 1 页名 / 2 模式信息 / 3 右下角图片读数（v1.6.2）。
-// 第 3 栏的文字在栏内左对齐绘制，故 v1.6.7 起按当前读数文本的实测
-// 宽度反算栏起始边界，让文字右端贴状态栏右缘（旧口径固定预留
-// Scale(215)：200% DPI 下预留 430 而实测文宽仅 ~240，右侧空出
-// ~190px——Judy 截图定案）。读数文本变化（翻页/位数/DPI 段增减）
-// 时 UpdateStatus 会重调本函数；窗口缩放/DPI 变更/布局走既有调用点。
-static std::wstring g_readoutText; // 第 3 栏当前读数（贴右计算的依据）
+// 第 3 栏宽度按读数实测文本收窄、贴右边缘（右端留出尺寸握把位置），
+// 随状态栏实际宽度重算（创建/DPI 变更/每次布局时调用），读数样式与
+// 状态文字一致（同一状态栏控件缺省绘制）。
+int g_statusReadoutW = 0; // 第 3 栏读数文本实测宽（像素），0 = 未量到
 
-static int MeasureStatusTextWidth(const std::wstring& s) {
-    if (!g_status || s.empty()) return 0;
-    HDC dc = GetDC(g_status);
-    if (!dc) return 0;
-    HFONT font = reinterpret_cast<HFONT>(SendMessageW(g_status, WM_GETFONT, 0, 0));
-    HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
-    SIZE sz{0, 0};
-    GetTextExtentPoint32W(dc, s.c_str(), static_cast<int>(s.size()), &sz);
-    if (old) SelectObject(dc, old);
-    ReleaseDC(g_status, dc);
-    return static_cast<int>(sz.cx);
+// 量第 3 栏读数文本宽（状态栏字体实测）：供 SetStatusParts 把第 3 栏
+// 收窄到刚好容下读数。
+int MeasureStatusReadout(const std::wstring& s) {
+    if (s.empty() || !g_status) return 0;
+    HFONT f = (HFONT)SendMessageW(g_status, WM_GETFONT, 0, 0);
+    if (!f) f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HDC hdc = GetDC(g_status);
+    if (!hdc) return 0;
+    HFONT of = (HFONT)SelectObject(hdc, f);
+    SIZE sz{};
+    GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz);
+    SelectObject(hdc, of);
+    ReleaseDC(g_status, hdc);
+    return sz.cx;
 }
 
 void SetStatusParts() {
@@ -1453,10 +1512,11 @@ void SetStatusParts() {
     GetClientRect(g_status, &sr);
     int sw = static_cast<int>(sr.right - sr.left);
     int p1 = Scale(420);
-    int textW = MeasureStatusTextWidth(g_readoutText);
-    // 栏内绘字左内缩约 Scale(3)、右缘留 Scale(6)（含右下角缩放柄
-    // 的视觉余量）；几何公式在 viewlogic::StatusReadoutPartStart。
-    int p2 = StatusReadoutPartStart(sw, p1 + Scale(60), textW, Scale(3), Scale(6));
+    // 第 3 栏宽 = 读数实测宽 + 右边距（尺寸握把宽 + 间隙）；未量到读数
+    // 时沿用旧的固定 215。
+    int grip = GetSystemMetrics(SM_CXVSCROLL) + Scale(8);
+    int p3w = g_statusReadoutW > 0 ? g_statusReadoutW + grip : Scale(215);
+    int p2 = std::max(p1 + Scale(60), sw - p3w);
     int parts[4] = {Scale(200), p1, p2, -1};
     SendMessageW(g_status, SB_SETPARTS, 4, reinterpret_cast<LPARAM>(parts));
 }
@@ -1486,34 +1546,37 @@ void UpdateStatus() {
         SendMessageW(g_status, SB_SETTEXTW, 2, reinterpret_cast<LPARAM>(info.c_str()));
         // 右下角图片读数（v1.6.2，对照原版）：首显页在全书完整图片序列
         // （Book::pages，8 段全含）中的序号/总数 + 该页图原生像素尺寸。
-        // 尺寸走 ProbePageInfo（源页原生口径：不经旋转/管线/缩放，
+        // 尺寸走 ProbePageDimsRaw（源页原生口径：不经旋转/管线/缩放，
         // PDF 为 MediaBox×150 DPI 的渲染目标尺寸，与渲染产物逐像素一致）。
-        // v1.6.7：再尾随该页图文件自带的密度（DPI）——只来自文件元
-        // 数据（ProbePageInfo 口径），无元数据时整段不出现。
+        // DPI 走 ProbePageDpiRaw（文件元数据；无元数据未知，读数显示横杠
+        // "-"，PDF 取 150）。
         std::wstring readout;
         int fd = FirstShownPage(g_cur, total, DualLayout(), g_firstAlone);
         int src = DispSrc(fd);
         if (src >= 0) {
-            PageDimsInfo info;
-            bool has = ProbePageInfo(src, info);
+            int w = 0, h = 0;
+            bool has = ProbePageDimsRaw(src, w, h);
+            double dpiX = 0, dpiY = 0;
+            ProbePageDpiRaw(src, dpiX, dpiY);
             readout = FormatImageReadout(src + 1, static_cast<int>(g_book->pages.size()),
-                                         info.w, info.h, has, info.dpiX, info.dpiY,
-                                         has && info.hasDpi);
+                                         w, h, has, dpiX, dpiY);
         }
-        SendMessageW(g_status, SB_SETTEXTW, 3, reinterpret_cast<LPARAM>(readout.c_str()));
-        if (readout != g_readoutText) { // 文本变长/变短 -> 第 3 栏重新贴右
-            g_readoutText = readout;
+        // 读数变化时重算第 3 栏宽，使其贴紧右边缘。
+        int rw = MeasureStatusReadout(readout);
+        if (rw != g_statusReadoutW) {
+            g_statusReadoutW = rw;
             SetStatusParts();
         }
+        SendMessageW(g_status, SB_SETTEXTW, 3, reinterpret_cast<LPARAM>(readout.c_str()));
     } else {
+        if (g_statusReadoutW != 0) {
+            g_statusReadoutW = 0;
+            SetStatusParts();
+        }
         SendMessageW(g_status, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(L"就绪"));
         SendMessageW(g_status, SB_SETTEXTW, 1, reinterpret_cast<LPARAM>(L""));
         SendMessageW(g_status, SB_SETTEXTW, 2, reinterpret_cast<LPARAM>(L""));
         SendMessageW(g_status, SB_SETTEXTW, 3, reinterpret_cast<LPARAM>(L""));
-        if (!g_readoutText.empty()) {
-            g_readoutText.clear();
-            SetStatusParts();
-        }
     }
 }
 
@@ -2447,6 +2510,313 @@ std::wstring AcpToWide(const std::string& s) {
     return w;
 }
 
+// ---------- 目录树长标题换行 ----------
+// 对照 原版阅读器：长标题折成 2~3 行完整显示，短条目仍占 1 行。
+// TreeView 原生只画单行文本，长标题会被截断。做法：
+//   1) 树加 TVS_NONEVENHEIGHT（逐项变高 iIntegral 在真机上以此风格为准），
+//      再加 TVS_NOHSCROLL（折行后文本不再需要横向滚动）；
+//   2) 每项按当前树宽算折行数，写 TVITEMEX.iIntegral（行数；行高 = 树标准
+//      行高，DrawText 折行行距 = 字体行高，行数×标准行高恒装得下）；
+//   3) NM_CUSTOMDRAW 里 CDRF_SKIPDEFAULT 全项自绘：选中底色、连接虚线、
+//      chevron 折叠符号（手绘，首行居中）、折行文本（按字符宽度预先折行，
+//      逐行绘制；不用 DrawText 的 DT_WORDBREAK，见 TreeSplitLines）。
+// 宽度口径：文本区右端 = 客户区右端 - 纵向滚动条宽。滚动条是否出现不影
+// 响正确性：多留 17px 只会让个别标题早折一行，不会溢出到滚动条下。
+
+// 树字体单行高（tmHeight + tmExternalLeading），与 DrawText 折行行距同口径。
+int TreeTextLineHeight(HDC dc) {
+    TEXTMETRICW tm{};
+    if (!GetTextMetricsW(dc, &tm)) return Scale(16);
+    int h = tm.tmHeight + tm.tmExternalLeading;
+    return h > 0 ? h : Scale(16);
+}
+
+// 按字符宽度贪心折行：每行装得下为止，超宽即断行（CJK 逐字断行）。
+// 不用 DrawText 的 DT_WORDBREAK——探针实测它对无空格 CJK 标题断行不可靠：
+// “一、特殊结构沉积物性肾病（568）”单行宽 189px，在 161px 宽内仍量成
+// 1 行（超长“词”不断行），标题尾部随之被截断；“四、肾小动脉特殊结构
+// 沉积物（573）”在 180px 宽内同样量成 1 行。改用 GetTextExtentExPointW
+// 按字符累加，量绘同一口径。断行不在括号组内：若本行含未闭合的开括号，
+// 把断点退到该括号之前（页码“（568）”不断开；括号组本身超宽时下一行
+// 仍按宽度断行，不会死循环）。返回行数；outLines 非空时输出各行文本。
+int TreeSplitLines(HDC dc, const std::wstring& text, int availW,
+                   std::vector<std::wstring>* outLines) {
+    std::vector<std::wstring> lines;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        int fit = 0;
+        SIZE sz{};
+        int remain = static_cast<int>(text.size() - pos);
+        GetTextExtentExPointW(dc, text.c_str() + pos, remain,
+                              availW > 0 ? availW : 0, &fit, nullptr, &sz);
+        if (fit <= 0) fit = 1;
+        if (fit > remain) fit = remain;
+        // 不在括号组内断行：找本行最外层未闭合的开括号，断点退到它之前。
+        {
+            int depth = 0, openStart = -1;
+            for (int i = 0; i < fit; ++i) {
+                wchar_t c = text[pos + i];
+                if (c == L'（' || c == L'(' || c == L'《' || c == L'「' || c == L'【' || c == L'[' || c == L'{') {
+                    if (depth == 0) openStart = i;
+                    ++depth;
+                } else if (c == L'）' || c == L')' || c == L'》' || c == L'」' || c == L'】' || c == L']' || c == L'}') {
+                    if (depth > 0) {
+                        --depth;
+                        if (depth == 0) openStart = -1;
+                    }
+                }
+            }
+            if (depth > 0 && openStart > 0) fit = openStart;
+        }
+        lines.push_back(text.substr(pos, fit));
+        pos += static_cast<size_t>(fit);
+    }
+    if (lines.empty()) lines.push_back(text);
+    if (outLines) *outLines = lines;
+    return static_cast<int>(lines.size());
+}
+
+// 某项文本区可用宽：客户区宽 - 文本左偏移 - 右边距 - 纵向滚动条宽。
+// 文本左偏移优先用实测 rect（可见项），收起的子树取不到时按缩进推算
+// （TVS_LINESATROOT 下文本偏移 = indent × (depth + 1)，与系统一致）。
+int TreeItemTextAvailW(HTREEITEM item, int depth, int clientW) {
+    int textX = -1;
+    RECT tr{};
+    if (TreeView_GetItemRect(g_tree, item, &tr, TRUE)) textX = tr.left;
+    if (textX < 0) textX = TreeView_GetIndent(g_tree) * (depth + 1);
+    int w = clientW - textX - 2 - GetSystemMetrics(SM_CXVSCROLL);
+    return w;
+}
+
+// 递归重算全部条目的折行数。
+void TreeApplyWrapH(HDC dc, int clientW, HTREEITEM item, int depth) {
+    while (item) {
+        wchar_t buf[1024];
+        TVITEMW tv{};
+        tv.mask = TVIF_TEXT | TVIF_HANDLE;
+        tv.hItem = item;
+        tv.pszText = buf;
+        tv.cchTextMax = 1024;
+        if (TreeView_GetItem(g_tree, &tv) && buf[0]) {
+            int availW = TreeItemTextAvailW(item, depth, clientW);
+            int lines = TreeSplitLines(dc, buf, availW, nullptr);
+            TVITEMEXW ex{};
+            ex.mask = TVIF_HANDLE | TVIF_INTEGRAL;
+            ex.hItem = item;
+            ex.iIntegral = lines;
+            TreeView_SetItem(g_tree, &ex);
+        }
+        HTREEITEM child = TreeView_GetChild(g_tree, item);
+        if (child) TreeApplyWrapH(dc, clientW, child, depth + 1);
+        item = TreeView_GetNextSibling(g_tree, item);
+    }
+}
+
+// 全树重算折行（宽度/字体变化、建树后调用）。行数只与宽度、字体有关，
+// 展开/收起不影响，收起的项已按当前宽度算好，展开时直接生效。
+void TreeApplyWrap() {
+    if (!g_tree || !g_book) return;
+    RECT cr{};
+    GetClientRect(g_tree, &cr);
+    int clientW = cr.right - cr.left;
+    if (clientW <= 8) return;
+    HDC dc = GetDC(g_tree);
+    if (!dc) return;
+    HFONT f = (HFONT)SendMessageW(g_tree, WM_GETFONT, 0, 0);
+    HFONT old = f ? (HFONT)SelectObject(dc, f) : nullptr;
+    HTREEITEM root = TreeView_GetRoot(g_tree);
+    if (root) TreeApplyWrapH(dc, clientW, root, 0);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(g_tree, dc);
+}
+
+// 面板宽或树字体变化时重算目录折行（平时 WM_SIZE 直接返回，不重复算）。
+void TreeApplyWrapIfNeeded() {
+    if (!g_tree) return;
+    RECT cr{};
+    GetClientRect(g_tree, &cr);
+    int w = cr.right - cr.left;
+    HFONT f = (HFONT)SendMessageW(g_tree, WM_GETFONT, 0, 0);
+    static int s_lastW = -1;
+    static HFONT s_lastFont = nullptr;
+    if (w == s_lastW && f == s_lastFont) return;
+    s_lastW = w;
+    s_lastFont = f;
+    TreeApplyWrap();
+}
+
+// 目录树自绘（NM_CUSTOMDRAW，CDDS_ITEMPREPAINT 里全项自绘，返回
+// CDRF_SKIPDEFAULT）：选中底色、连接虚线、chevron 折叠符号、折行文本（预先按字符
+// 宽度折行，逐行绘制）。
+// 连接线与 chevron 的位置口径与系统一致（见 Wine comctl32 treeview.c
+// 的 TREEVIEW_DrawItemLines），只是纵向中心从“整行居中”改为“首行
+// 居中”，与 原版阅读器 的观感一致；命中测试本就是按列（x）判定，
+// 按钮纵向位置不影响点击展开/收起。
+LRESULT TreeDrawItem(LPNMTVCUSTOMDRAW cd) {
+    HWND tree = g_tree;
+    HDC hdc = cd->nmcd.hdc;
+    HTREEITEM hItem = reinterpret_cast<HTREEITEM>(cd->nmcd.dwItemSpec);
+    RECT rc = cd->nmcd.rc; // 整行矩形（含缩进区），高 = 行数×标准行高
+    int level = cd->iLevel;
+
+    wchar_t buf[1024];
+    TVITEMW tv{};
+    tv.mask = TVIF_TEXT | TVIF_HANDLE | TVIF_CHILDREN | TVIF_STATE;
+    tv.hItem = hItem;
+    tv.pszText = buf;
+    tv.cchTextMax = 1024;
+    tv.stateMask = TVIS_EXPANDED | TVIS_SELECTED;
+    if (!TreeView_GetItem(tree, &tv)) return CDRF_SKIPDEFAULT;
+    std::wstring label = buf;
+
+    int lineH = TreeView_GetItemHeight(tree); // 标准行高
+    if (lineH <= 0) lineH = TreeTextLineHeight(hdc);
+    int indent = TreeView_GetIndent(tree);
+    if (indent <= 0) indent = Scale(16);
+    // 文本左偏移：实测优先，取不到按缩进推算。
+    int textX = -1;
+    RECT tr{};
+    if (TreeView_GetItemRect(tree, hItem, &tr, TRUE)) textX = tr.left;
+    if (textX < 0) textX = indent * (level + 1);
+    int linesOffset = textX - indent;
+    int stateOffset = textX;
+    int centerx = linesOffset + indent / 2;
+    int centery = rc.top + lineH / 2; // 首行居中（系统是整行居中）
+
+    // 文本区：左 = 文本偏移 + 2，右 = 客户区右端 - 滚动条宽 - 2。
+    RECT crc{};
+    GetClientRect(tree, &crc);
+    int availW = crc.right - textX - 2 - GetSystemMetrics(SM_CXVSCROLL);
+    if (availW < 8) availW = 8;
+
+    HFONT f = (HFONT)SendMessageW(tree, WM_GETFONT, 0, 0);
+    HFONT oldF = f ? (HFONT)SelectObject(hdc, f) : nullptr;
+    // 折行（与 TreeApplyWrap 同一口径）与最宽行（选中底色宽）。
+    std::vector<std::wstring> wrapLines;
+    int lines = TreeSplitLines(hdc, label, availW, &wrapLines);
+    int maxLineW = 0;
+    for (const auto& ln : wrapLines) {
+        SIZE s{};
+        GetTextExtentPoint32W(hdc, ln.c_str(), static_cast<int>(ln.size()), &s);
+        if (s.cx > maxLineW) maxLineW = s.cx;
+    }
+    int bgRight = textX + maxLineW + 4;
+    if (bgRight > crc.right - 2) bgRight = crc.right - 2;
+
+    bool selected = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+    if (selected) {
+        RECT rcSel{textX, rc.top, bgRight, rc.bottom};
+        HBRUSH br = CreateSolidBrush(cd->clrTextBk);
+        FillRect(hdc, &rcSel, br);
+        DeleteObject(br);
+    }
+
+    // 连接虚线与 chevron 折叠符号（口径与系统一致，纵向中心取首行）。
+    COLORREF lineClr = (COLORREF)TreeView_GetLineColor(tree);
+    if (lineClr == CLR_DEFAULT) lineClr = GetSysColor(COLOR_GRAYTEXT);
+    LOGBRUSH lb{};
+    lb.lbStyle = BS_SOLID;
+    lb.lbColor = lineClr;
+    HPEN hPen = ExtCreatePen(PS_COSMETIC | PS_ALTERNATE, 1, &lb, 0, nullptr);
+    HPEN hOldPen = (HPEN)SelectObject(hdc, hPen);
+    // 横向短线：文本左端 -> 按钮中心。
+    MoveToEx(hdc, stateOffset, centery, nullptr);
+    LineTo(hdc, centerx - 1, centery);
+    HTREEITEM parent = TreeView_GetParent(tree, hItem);
+    HTREEITEM prev = TreeView_GetPrevSibling(tree, hItem);
+    HTREEITEM next = TreeView_GetNextSibling(tree, hItem);
+    // 纵向：上半段（有前兄弟，或有父项时从行顶画到中心）。
+    if (prev || parent) {
+        MoveToEx(hdc, centerx, rc.top, nullptr);
+        LineTo(hdc, centerx, centery);
+    }
+    // 纵向：下半段（有后兄弟，或有已展开的子项时从中心画到行底）。
+    // v3.1.4 修：旧条件只看后兄弟——末子/独生子即使展开有子项，下半段
+    // 也不画，竖线在其符号正下方就断了（v3.1.3 真机截图红箭头所指）。
+    if (next || (tv.cChildren && (tv.state & TVIS_EXPANDED))) {
+        MoveToEx(hdc, centerx, centery, nullptr);
+        LineTo(hdc, centerx, rc.bottom + 1);
+    }
+    // 祖先链纵向线：每个祖先在其中心 x 处画竖线；画的条件看“祖先的那
+    // 个孩子（当前行所在分支）”——该孩子还有后兄弟时，竖线贯穿整行
+    // （子树在本行之下还有内容）；该孩子是末子且当前行就是它时，竖线
+    // 只画到本行中心（线在这里拐进该孩子）；该孩子是末子且当前行在
+    // 其子树之下时，不画（线已在该孩子中心处结束）。
+    // （旧条件“祖先本身有后兄弟”是错的：祖先是独生子/末子但子树展开
+    // 时，本行之下仍有同子树内容，竖线会整段断开——v3.1.3 真机截图所见。）
+    HTREEITEM childOnPath = hItem;
+    int ancLevel = level - 1;
+    for (HTREEITEM anc = parent; anc; anc = TreeView_GetParent(tree, anc), --ancLevel) {
+        int ancCenterx = indent * ancLevel + indent / 2;
+        if (TreeView_GetNextSibling(tree, childOnPath)) {
+            MoveToEx(hdc, ancCenterx, rc.top, nullptr);
+            LineTo(hdc, ancCenterx, rc.bottom + 1);
+        } else if (childOnPath == hItem) {
+            // 当前行就是该祖先的末子：竖线到本行中心为止。
+            MoveToEx(hdc, ancCenterx, rc.top, nullptr);
+            LineTo(hdc, ancCenterx, centery);
+        }
+        childOnPath = anc;
+    }
+    // 折叠符号：有子项才画，纵向居于首行。纯 chevron 线条，不要外框：
+    // 展开画 ∨（左上 → 底中 → 右上），折叠画 >（左上 → 右中 → 左下）。
+    // 主题 TVP_GLYPH 自带方框，不用；无主题回退的 Rectangle 也去掉。
+    // 两条路径统一手绘笔画，颜色取文本色，1px 粗细。
+    if (tv.cChildren) {
+        bool expanded = (tv.state & TVIS_EXPANDED) != 0;
+        // v3.1.4：箭头放大——v3.1.3 的臂半长只有约 5px、纵向半高约 2.5px，
+        // 真机上又小又扁几乎看不清。尺寸按“首行可视高度”算：实测
+        // TreeView_GetItemHeight 返回的是基准行高（96 DPI 下约 17px），
+        // 而每行实际可视高度（含边距）约 20px；按基准行高算半长只有
+        // 5px、∨ 仍偏窄。水平半长 h = max(7, 首行高*0.40)，纵向半高
+        // v = max(6, 首行高*0.35)，∨ 夹角接近 90°、不再扁平；尺寸随
+        // 行高缩放（96 DPI、首行高 17px 时约 14px 宽 × 12px 高）。
+        // 上限：半长不得碰到文字（不超过缩进一半减 1）。
+        int lineVisH = (rc.bottom - rc.top) / std::max(1, (int)wrapLines.size());
+        if (lineVisH <= 0) lineVisH = lineH;
+        int half = std::max(7, lineVisH * 40 / 100);
+        int vhalf = std::max(6, lineVisH * 35 / 100);
+        int halfMax = indent / 2 - 1;
+        if (halfMax < 5) halfMax = 5;
+        if (half > halfMax) half = halfMax;
+        if (vhalf > half) vhalf = half;
+        HPEN pen = CreatePen(PS_SOLID, 0, cd->clrText);
+        HPEN op = (HPEN)SelectObject(hdc, pen);
+        if (expanded) {
+            // ∨：左上 -> 底中 -> 右上。
+            MoveToEx(hdc, centerx - half, centery - vhalf, nullptr);
+            LineTo(hdc, centerx, centery + vhalf);
+            LineTo(hdc, centerx + half, centery - vhalf);
+        } else {
+            // >：左上 -> 右中 -> 左下。
+            MoveToEx(hdc, centerx - vhalf, centery - half, nullptr);
+            LineTo(hdc, centerx + vhalf, centery);
+            LineTo(hdc, centerx - vhalf, centery + half);
+        }
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+    }
+    SelectObject(hdc, hOldPen);
+    DeleteObject(hPen);
+
+    // 文本：按已折好的行逐行绘制（行距 = 树标准行高，与行高一致）。
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, cd->clrText);
+    for (size_t i = 0; i < wrapLines.size(); ++i) {
+        RECT rcLine{textX + 2, rc.top + 1 + static_cast<int>(i) * lineH,
+                    textX + 2 + availW, rc.bottom};
+        DrawTextW(hdc, wrapLines[i].c_str(), static_cast<int>(wrapLines[i].size()), &rcLine,
+                  DT_LEFT | DT_TOP | DT_NOPREFIX | DT_SINGLELINE);
+    }
+    if (oldF) SelectObject(hdc, oldF);
+    // 焦点框：选中且树有焦点时，绕选中底色画。
+    if (selected && GetFocus() == tree) {
+        RECT rcFocus{textX, rc.top, bgRight, rc.bottom};
+        DrawFocusRect(hdc, &rcFocus);
+    }
+    return CDRF_SKIPDEFAULT;
+}
+
 // ---------- 目录树 ----------
 void ExpandTreeH(HWND tree, HTREEITEM item, bool expand) {
     while (item) {
@@ -2512,6 +2882,7 @@ void BuildTree() {
     }
     HTREEITEM root = TreeView_GetRoot(g_tree);
     if (root) ExpandTree(root, true);
+    TreeApplyWrap(); // 长标题按当前面板宽折行（iIntegral）
 }
 
 // ---------- 缩略图 ----------
@@ -3013,7 +3384,7 @@ LRESULT CALLBACK ZoomDispProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
 
 // 组合框编辑子窗子类：回车 = 提交，Esc = 还原并把焦点还给视图
 // （与页码输入框 PageEditSubProc 同一口径，别让焦点滞留挡住翻页键）。
-// 页码单元外框（v1.4.1 改原版式样）：一个扁平 1px 边
+// 页码单元外框（v1.4.1 改原版阅读器 式样）：一个扁平 1px 边
 // 框的紧凑单框，白底；框内由无边框页码编辑控件满幅盖住，文本是
 // 「当前页 /总页数」同字同色一串（斜杠前一空格、后不留空格，如
 // 「2 /417」）——不再分「页码编辑＋灰字总数」两段。
@@ -3678,6 +4049,7 @@ void ClearActiveBookUI() {
     ClearBitmapCache();
     ClearThumbCache();
     g_dimsCache.clear();
+    g_dpiCache.clear();
     g_layout.clear();
     g_contentW = g_contentH = 0;
     TreeView_DeleteAllItems(g_tree);
@@ -3915,7 +4287,7 @@ void OpenBookFromPath(std::wstring path, int initialPage = -1, bool quiet = fals
 
 // ---------- 底部书标签栏（自绘控件） ----------
 // 一书一签（签文 = 书名），按打开顺序排，活动签高亮；放不下时左端出
-// ◀▶ 滚动箭头（照原版底部切换条）。关闭三路：签上 ✕、
+// ◀▶ 滚动箭头（照原版阅读器 底部切换条）。关闭三路：签上 ✕、
 // 中键、右键菜单。几何在 ComputeTabGeom 里一次算清，绘制与命中共用。
 void ComputeTabGeom(int clientW) {
     g_tabGeom.clear();
@@ -4516,6 +4888,8 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
             CheckDlgButton(hwnd, 1800, g_set.restoreSession ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hwnd, 1801, g_set.restoreLastPage ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hwnd, 1830, g_set.tocShowPage ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hwnd, 1832, g_set.explorerShell ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hwnd, 1833, g_set.fileAssoc ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hwnd, 1810, g_set.toolbarIconSize == 32 ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hwnd, 1811, g_set.toolbarIconSize == 24 ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hwnd, 1812, g_set.toolbarIconSize == 16 ? BST_CHECKED : BST_UNCHECKED);
@@ -4573,6 +4947,29 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
                     LRESULT sel = SendDlgItemMessageW(hwnd, 1843, CB_GETCURSEL, 0, 0);
                     g_set.ocrVariant = (sel == CB_ERR) ? 0 : std::clamp(static_cast<int>(sel), 0, 3);
                 }
+                // 资源管理器集成：状态变了才动注册表；注册/注销失败时弹提示，
+                // 设置里保持旧值（下次打开对话框仍显示旧状态）。
+                bool shellNew = IsDlgButtonChecked(hwnd, 1832) == BST_CHECKED;
+                if (shellNew != g_set.explorerShell) {
+                    std::wstring shellErr;
+                    if (SetExplorerShellEnabled(shellNew, shellErr)) {
+                        g_set.explorerShell = shellNew;
+                    } else {
+                        MsgBox(hwnd, (L"资源管理器集成切换失败：" + shellErr).c_str(),
+                               kAppTitle, MB_ICONWARNING);
+                    }
+                }
+                // 文件关联：与上面同口径，状态变了才动注册表；失败弹提示，设置保持旧值。
+                bool assocNew = IsDlgButtonChecked(hwnd, 1833) == BST_CHECKED;
+                if (assocNew != g_set.fileAssoc) {
+                    std::wstring assocErr;
+                    if (SetFileAssocEnabled(assocNew, assocErr)) {
+                        g_set.fileAssoc = assocNew;
+                    } else {
+                        MsgBox(hwnd, (L"文件关联切换失败：" + assocErr).c_str(),
+                               kAppTitle, MB_ICONWARNING);
+                    }
+                }
                 PersistWarn(SaveSettings(g_iniPath, g_set));
                 EndDialog(hwnd, IDOK);
                 RefreshOcrStatus(); // 变体偏好可能已变，菜单状态行随之更新
@@ -4588,7 +4985,7 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
 
 void DoSettings() {
     TemplateBuilder t;
-    BeginDlgTemplate(t, L"设置", 300, 312, 33);
+    BeginDlgTemplate(t, L"设置", 300, 346, 35); // cdit=35：控件数须与下面 t.Item 数一致（v1.6.5 时 34，加 1833 后 35；写少了最后一个控件建不出来）
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 8, 276, 12, 1800, 0x0080,
            L"启动时恢复上次打开的书与页码");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 24, 276, 12, 1801, 0x0080,
@@ -4621,9 +5018,17 @@ void DoSettings() {
     t.Item(WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 76, 246, 202,
            60, 1843, 0x0085, L"");
     t.Item(WS_CHILD | WS_VISIBLE, 22, 263, 256, 10, 1841, 0x0082, L"");
-    t.Item(WS_CHILD | WS_VISIBLE, 12, 286, 100, 16, 1831, 0x0080, L"密码表管理…");
-    t.Item(WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 168, 286, 56, 16, IDOK, 0x0080, L"确定");
-    t.Item(WS_CHILD | WS_VISIBLE, 232, 286, 56, 16, IDCANCEL, 0x0080, L"取消");
+    // 资源管理器集成：一个开关同时控制缩略图与悬停书目信息（两个处理程序
+    // 共用 FolioZThumb.dll，注册/注销一起做；默认关）。
+    t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 282, 276, 12, 1832, 0x0080,
+           L"在 Windows 资源管理器中显示 UVZ 封面与书目信息");
+    // 文件关联：勾选后 .uvz 双击用 FolioZ 打开（与上一个开关同口径：默认关、
+    // HKCU 注册、失败保持旧值）；须与主程序单实例配合才不重复开窗口。
+    t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 298, 276, 12, 1833, 0x0080,
+           L"将 UVZ 文件关联到 FolioZ（双击用 FolioZ 打开）");
+    t.Item(WS_CHILD | WS_VISIBLE, 12, 320, 100, 16, 1831, 0x0080, L"密码表管理…");
+    t.Item(WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 168, 320, 56, 16, IDOK, 0x0080, L"确定");
+    t.Item(WS_CHILD | WS_VISIBLE, 232, 320, 56, 16, IDCANCEL, 0x0080, L"取消");
     DialogBoxIndirectParamW(g_inst, reinterpret_cast<const DLGTEMPLATE*>(t.b.data()),
                             g_main, SettingsDlgProc, 0);
 }
@@ -4958,6 +5363,9 @@ void HarvestInfoForm(HWND hwnd) {
     auto keys = KnownInfoKeys();
     for (size_t i = 0; i < keys.size(); ++i) {
         std::wstring v = GetDlgEditText(hwnd, static_cast<int>(2330 + i));
+        // v3.1.6：内容提要是多行框；BookInfo.dat 每行 `键=值\r\n` 且值内不得含
+        // CR/LF，写回前把换行折成空格，其他单行框不受影响。
+        if (i == 10) v = FlattenBookInfoValue(v);
         bool present = g_infoData.Has(keys[i]);
         if (!present && TrimW(v).empty()) continue; // 原本没有且留空 → 不凭空加键
         InfoSetKey(g_infoData, keys[i], v);
@@ -5006,6 +5414,46 @@ INT_PTR CALLBACK InfoEditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
                     ParseInfoRawText(hwnd);
                     FillInfoForm(hwnd);
                     SetInfoMode(hwnd, true);
+                }
+                return TRUE;
+            }
+            if (LOWORD(wp) == 2301) { // 从剪贴板导入（v3.1.6）：显SS v6.0.3 完整信息格式
+                std::wstring clip;
+                if (OpenClipboard(hwnd)) {
+                    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+                    if (hData) {
+                        const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(hData));
+                        if (p) {
+                            clip = p; // 剪贴板块以 NUL 结尾
+                            GlobalUnlock(hData);
+                        }
+                    }
+                    CloseClipboard();
+                }
+                if (clip.empty()) {
+                    MsgBox(hwnd, L"剪贴板为空或无法读取", kAppTitle, MB_ICONWARNING);
+                    return TRUE;
+                }
+                if (g_infoFormMode) HarvestInfoForm(hwnd); // 先收回表单上未保存的编辑
+                else { // 原始文本模式：先收回文本，再切回表单填
+                    ParseInfoRawText(hwnd);
+                    FillInfoForm(hwnd);
+                    SetInfoMode(hwnd, true);
+                }
+                auto imported = ParseClipboardBookInfo(clip, g_infoData);
+                FillInfoForm(hwnd);
+                SetDlgItemTextW(hwnd, 1310, DecodeText(WriteBookInfo(g_infoData)).c_str());
+                if (imported.empty()) {
+                    MsgBox(hwnd, L"剪贴板里没有识别到字段", kAppTitle, MB_ICONWARNING);
+                } else {
+                    std::wstring msg = L"已导入 ";
+                    msg += std::to_wstring(imported.size());
+                    msg += L" 个字段：";
+                    for (size_t i = 0; i < imported.size(); ++i) {
+                        if (i) msg += L"、";
+                        msg += imported[i];
+                    }
+                    MsgBox(hwnd, msg.c_str(), kAppTitle, MB_ICONINFORMATION);
                 }
                 return TRUE;
             }
@@ -5062,20 +5510,33 @@ void DoEditInfo() {
     }
     auto keys = KnownInfoKeys();
     TemplateBuilder t;
-    BeginDlgTemplate(t, L"编辑 BookInfo.dat", 460, 316, 37);
+    BeginDlgTemplate(t, L"编辑 BookInfo.dat", 460, 316, 38);
     t.Item(WS_CHILD | WS_VISIBLE, 8, 6, 320, 10, 1311, 0x0082,
            L"16 个已知键用表单填写；未知键与注释行自动保留。");
     t.Item(WS_CHILD | WS_VISIBLE, 340, 4, 112, 14, 2300, 0x0080, L"切换到原始文本");
+    // v3.1.6：内容提要单独放大到底部通栏多行框；其余 15 个短字段按去掉内容提要
+    // 后的顺序排两列×8 行（左 8 右 7）。控件 ID 仍按 KnownInfoKeys 原下标，
+    // Fill/Harvest/SetInfoMode 按 ID 工作，不用动。
+    const size_t kSummaryIdx = 10; // 内容提要 in KnownInfoKeys
+    size_t pos = 0;
     for (size_t i = 0; i < keys.size(); ++i) {
-        short x = i < 8 ? static_cast<short>(8) : static_cast<short>(236);
-        short y = static_cast<short>(22 + (i % 8) * 15);
+        if (i == kSummaryIdx) continue;
+        short x = pos < 8 ? static_cast<short>(8) : static_cast<short>(236);
+        short y = static_cast<short>(22 + (pos % 8) * 15);
         t.Item(WS_CHILD | WS_VISIBLE, x, static_cast<short>(y + 2), 54, 10,
                static_cast<WORD>(2310 + i), 0x0082, keys[i].c_str());
         t.Item(WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
                static_cast<short>(x + 56), y, 168, 12, static_cast<WORD>(2330 + i), 0x0081, L"");
+        ++pos;
     }
+    // 内容提要：标签 + 通栏多行框（自动换行、纵向滚动；底边 274，按钮 y=290 不重叠）
+    t.Item(WS_CHILD | WS_VISIBLE, 8, 148, 100, 10, static_cast<WORD>(2310 + kSummaryIdx), 0x0082,
+           keys[kSummaryIdx].c_str());
+    t.Item(WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL | ES_AUTOVSCROLL,
+           8, 162, 444, 112, static_cast<WORD>(2330 + kSummaryIdx), 0x0081, L"");
     t.Item(WS_CHILD | WS_BORDER | ES_MULTILINE | ES_WANTRETURN | ES_AUTOHSCROLL | WS_VSCROLL,
            8, 20, 444, 262, 1310, 0x0081, L"");
+    t.Item(WS_CHILD | WS_VISIBLE, 8, 290, 110, 16, 2301, 0x0080, L"从剪贴板导入"); // v3.1.6
     t.Item(WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 262, 290, 90, 16, IDOK, 0x0080, L"保存");
     t.Item(WS_CHILD | WS_VISIBLE, 362, 290, 90, 16, IDCANCEL, 0x0080, L"取消");
     if (DialogBoxIndirectParamW(g_inst, reinterpret_cast<const DLGTEMPLATE*>(t.b.data()), g_main,
@@ -7236,6 +7697,29 @@ INT_PTR CALLBACK ExportProgDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (!fail && !job->cancel && job->book) {
                     std::vector<PdfOutlineItem> outline;
+                    // 前置段大纲（与直接路径一致：有 dat 时按 PlanFrontTocItems
+                    // 合成，目标页按显示页换算，只在 [job->from, job->to] 内时收入；
+                    // 去重口径同直接路径：topTitles 只计有有效目标的 dat 顶层条目）。
+                    if (job->book->hasContentsDat) {
+                        std::set<std::wstring> topTitles;
+                        for (size_t i = 0; i < job->book->toc.size(); ++i)
+                            if (job->book->toc[i].depth <= 1 &&
+                                i < job->book->tocTarget.size() &&
+                                job->book->tocTarget[i] >= 0)
+                                topTitles.insert(job->book->toc[i].title);
+                        auto first = SegmentFirstPages(job->book->pages);
+                        for (const auto& fi : PlanFrontTocItems(first, topTitles)) {
+                            int td = SrcToDisp(first[static_cast<size_t>(fi.seg)]);
+                            if (td < static_cast<int>(job->from) ||
+                                td > static_cast<int>(job->to))
+                                continue;
+                            PdfOutlineItem oi;
+                            oi.title = fi.label;
+                            oi.depth = 1;
+                            oi.page = td - static_cast<int>(job->from);
+                            outline.push_back(oi);
+                        }
+                    }
                     for (size_t i = 0; i < job->book->toc.size(); ++i) {
                         int t = i < job->book->tocTarget.size() ? job->book->tocTarget[i] : -1;
                         int td = t >= 0 ? SrcToDisp(t) : -1;
@@ -8871,6 +9355,7 @@ void LayoutMain() {
         MoveWindow(g_tree, pr.left + 1, pr.top + 1, iw, ih, TRUE);
         MoveWindow(g_thumbs, pr.left + 1, pr.top + 1, iw, ih, TRUE);
         MoveWindow(g_bmList, pr.left + 1, pr.top + 1, iw, ih, TRUE);
+        TreeApplyWrapIfNeeded(); // 面板宽/树字体变了才重算目录折行
     }
     if (g_view) MoveWindow(g_view, pw, bodyY, std::max(0, W - pw), bodyH, TRUE);
 }
@@ -9263,7 +9748,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             TabCtrl_SetCurSel(g_tabs, g_set.panelTab);
             g_tree = CreateWindowExW(WS_EX_CLIENTEDGE, WC_TREEVIEWW, nullptr,
                                      WS_CHILD | WS_VISIBLE | TVS_HASLINES | TVS_LINESATROOT |
-                                         TVS_HASBUTTONS | TVS_SHOWSELALWAYS,
+                                         TVS_HASBUTTONS | TVS_SHOWSELALWAYS |
+                                         TVS_NONEVENHEIGHT | TVS_NOHSCROLL,
                                      0, 0, 100, 100, hwnd, nullptr, g_inst, nullptr);
             g_thumbs = CreateWindowExW(WS_EX_CLIENTEDGE, L"UvzThumbs", nullptr,
                                        WS_CHILD | WS_VSCROLL, 0, 0, 100, 100,
@@ -9291,6 +9777,25 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ZoomProbeSample("WM_CREATE end");
 #endif
             return 0;
+        }
+        case WM_COPYDATA: {
+            // 单实例转发：第二个进程（双击 .uvz 起的）把书路径发过来，首实例
+            // 在新标签页打开并回到前台。魔数不对/数据不完整直接忽略。
+            auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lp);
+            if (cds && cds->dwData == kSingleInstanceMagic && cds->lpData &&
+                cds->cbData >= sizeof(wchar_t)) {
+                std::wstring path(static_cast<wchar_t*>(cds->lpData),
+                                  cds->cbData / sizeof(wchar_t));
+                size_t nul = path.find(L'\0');
+                if (nul != std::wstring::npos) path.resize(nul);
+                if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    OpenBookFromPath(path);
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                }
+                return TRUE;
+            }
+            break;
         }
 #ifdef UVZ_ZOOM_PROBE
         case WM_ACTIVATE:
@@ -9374,6 +9879,12 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_NOTIFY: {
             auto* hdr = reinterpret_cast<LPNMHDR>(lp);
+            if (hdr->hwndFrom == g_tree && hdr->code == NM_CUSTOMDRAW) {
+                auto* cd = reinterpret_cast<LPNMTVCUSTOMDRAW>(lp);
+                if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) return TreeDrawItem(cd);
+                return 0;
+            }
             if (hdr->hwndFrom == g_tree && hdr->code == TVN_SELCHANGEDW) {
                 auto* ntv = reinterpret_cast<LPNMTREEVIEWW>(lp);
                 LPARAM idx = ntv->itemNew.lParam;
@@ -10049,6 +10560,33 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
         int rc = RunNetTocMode(argv[2], argv[3], argv[4], argc >= 6 ? argv[5] : nullptr);
         LocalFree(argv);
         return rc;
+    }
+
+    // 单实例：文件关联双击、多次双击都只留一个窗口——第二个进程把书路径
+    // 经 WM_COPYDATA 转发给首实例后退出（CLI 模式已在上面提前返回，不受影响）。
+    // 互斥体由首实例持有直至进程退出（不 CloseHandle，有意为之）。
+    HANDLE singleMutex = CreateMutexW(nullptr, FALSE, L"FolioZ-SingleInstance");
+    if (singleMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND other = nullptr;
+        for (int i = 0; i < 50 && !other; ++i) { // 首实例可能还在启动，等 5 秒
+            other = FindWindowW(L"UvzReaderMain", nullptr);
+            if (!other) Sleep(100);
+        }
+        if (other) {
+            if (argc >= 2 && argv[1][0] != L'-') {
+                COPYDATASTRUCT cds{};
+                cds.dwData = kSingleInstanceMagic;
+                cds.cbData = static_cast<DWORD>((wcslen(argv[1]) + 1) * sizeof(wchar_t));
+                cds.lpData = argv[1];
+                SendMessageW(other, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds));
+            }
+            ShowWindow(other, SW_RESTORE);
+            SetForegroundWindow(other);
+            LocalFree(argv);
+            CloseHandle(singleMutex);
+            return 0;
+        }
+        // 主窗口没找到（首实例还在启动或已异常）：兜底正常启动，不丢文件。
     }
 
     // 设置文件：exe 同目录 uvzreader.ini（便携口径，不写注册表）

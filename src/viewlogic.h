@@ -22,7 +22,7 @@ int DualGroupOfPage(int pageIndex, bool firstAlone);          // 页 -> 组号�
 int DualGroupStartPage(int group, bool firstAlone);           // 组号 -> 组首个页下标
 std::vector<int> DualGroupPages(int group, int pageCount, bool firstAlone); // 组内页（1 或 2 个）
 
-// ---------- 右下角图片读数（v1.6.2，对照原版） ----------
+// ---------- 右下角图片读数（v1.6.2，对照原版阅读器） ----------
 // 「首显页」：单页布局（含单页连续）= cur 本人；双页布局（含双页连续）
 // = cur 所在对开组的组首个页（阅读序）。原版取对开的左页——左起装订时
 // 组首即左页；右起装订时组首在右侧槽位，仍取组首（阅读序优先）。
@@ -30,41 +30,30 @@ std::vector<int> DualGroupPages(int group, int pageCount, bool firstAlone); // �
 int FirstShownPage(int cur, int pageCount, bool dualLayout, bool firstAlone);
 // 读数文案：seq = 当前页图在全书图片序列中的序号（1 起，含封面/书名/
 // 目录等全部段），total = 全书图片总数；hasDims 时尾随两空格 + W*H
-// （该页图原生像素尺寸，原版同式样）；v1.6.7 起 hasDpi 时再尾随
-// 两空格 + DPI 段（X==Y 显示「300 DPI」，不一致显示「300x299 DPI」）。
-// DPI 段只在 hasDims 时出现；无密度元数据时整段不出现（不占位）。
-// seq/total 非法返回空串。
+// （该页图原生像素尺寸，原版同式样）。seq/total 非法返回空串。
+std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims);
 std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims,
-                                int dpiX, int dpiY, bool hasDpi);
+                                double dpiX, double dpiY);
+// 直接解析源图像字节的 DPI（WIC 报 96 表示无元数据时的兜底）：JPEG 的
+// JFIF APP0 密度与 EXIF APP1 XResolution、PNG 的 pHYs、TIFF 的 IFD
+// Resolution。找到真实值（>0）才返回 true；未找到返回 false（不编造
+// 数字）。v3.1.5：无 DPI 时状态栏读数显示横杠 "-"。
+bool ParseImageDpiFromBytes(const std::vector<uint8_t>& bytes, double& dpiX, double& dpiY);
 
-// ---------- 页图密度（DPI）元数据解析（v1.6.7） ----------
-// 只读文件头部元数据，不解码像素。各格式口径：
-// - JPEG：JFIF APP0 的 density（unit=1 即 DPI；unit=2 为每厘米，
-//   ×2.54 取整）；JFIF 无绝对密度（unit=0）或缺失时看 EXIF APP1 的
-//   XResolution/YResolution；两者都有绝对值时 JFIF 优先（业内常规）。
-// - PNG：pHYs（unit=1 时为 pixels/meter，DPI = ppm × 0.0254 取整）。
-// - TIFF：XResolution/YResolution（RATIONAL），按 ResolutionUnit
-//   换算（2=英寸直接用，3=厘米 ×2.54；单位标签缺失时按 TIFF/EXIF
-//   规范缺省作英寸；单位=1（无绝对单位）视为无密度）。
-// - BMP：BITMAPINFOHEADER 的 ppm 字段，同 PNG 换算。
-// X 有值而 Y 缺失时 Y 取 X（TIFF/EXIF 的通行解释）。换算后四舍五入，
-// 落在 [1, 100000] 之外视为无效。无任何密度元数据返回 false——
-// 调用方据此整段不显示 DPI，绝不估算、不借用默认值。
-bool ParseImageDensity(const uint8_t* data, size_t size, int& dpiX, int& dpiY);
-// TIFF 多帧版：沿 IFD 链走到第 frameIndex 帧（0 起）取其密度；
-// EXIF 块即单帧 TIFF 结构，ParseImageDensity 内部按 frame 0 调用。
-bool ParseTiffDensity(const uint8_t* data, size_t size, int frameIndex,
-                      int& dpiX, int& dpiY);
-
-// ---------- 状态栏读数分栏几何（v1.6.7） ----------
-// 第 3 栏（右下角读数）的起始边界：读数文字在栏内为左对齐绘制，
-// 故按实测文字宽反算——start + textInset + textWidth + rightMargin
-// == statusWidth 时文字右端恰贴状态栏右缘内侧 rightMargin 处。
-// 窄窗口下限：start 不得小于 minStart（= 第 2 栏右界 + 最小间距，
-// 保前三栏不被挤没；此时文字向右溢出至右缘，优先保右贴齐与前栏）。
-// textWidth<=0（无读数）按 0 计；statusWidth<=0 返回 0。
-int StatusReadoutPartStart(int statusWidth, int minStart, int textWidth,
-                            int textInset, int rightMargin);
+// ---------- 剪贴板导入（v3.1.6） ----------
+// 解析显SS v6.0.3「复制书籍信息」的剪贴板文本（每行一个字段）：复制模式
+// `字段名：值`（行尾 \r\n）、下载的 bookinfo.dat `字段名=值`（首行
+// [General Information]，含 内容提要=...）。三种分隔符（： / : / =）都认，
+// 只认每行第一个分隔符（值里可含冒号，如 URL）。键与值都 trim；空行、
+// [xxx] 节头行、认不出的行忽略，空值行不覆盖。剪贴板键按映射表换成 FolioZ
+// 键后用 InfoSetKey 写进 out（已知键按已知顺序插，未知键追加原样保留）。
+// 返回识别到的 FolioZ 键名（按剪贴板出现顺序，去重），供对话框报数。
+// 放 viewlogic 而非 datcodec：DLL（thumbcore）只链 datcodec，不链 viewlogic，
+// 这样 DLL 不用跟着变。
+// 内容提要多行框的值写回前折成单行：BookInfo.dat 每行 `键=值\r\n`，值内不得
+// 含 CR/LF。\r\n 折成一个空格，单独的 \r 或 \n 各折成一个空格。v3.1.6。
+std::wstring FlattenBookInfoValue(const std::wstring& v);
+std::vector<std::wstring> ParseClipboardBookInfo(const std::wstring& text, BookInfoData& out);
 // 书标签悬停提示文案：书名 + 换行 + 全路径。书名（来自书文件，无长度
 // 约束）截 200 字、路径截 400 字（超出加省略号）——调用方据此用
 // std::wstring 拼接，禁止再拿定长缓冲 swprintf_s 拼用户字符串
@@ -77,7 +66,7 @@ std::array<int, 8> SegmentFirstPages(const std::vector<PageRef>& pages);
 const wchar_t* SegmentName(int seg); // SegKind -> 中文段名
 
 // ---------- 目录树前置段条目合成（v1.6.6） ----------
-// 原版的目录树会在 dat 条目之前按段结构合成「封面/书名/
+// 原版阅读器 的目录树会在 dat 条目之前按段结构合成「封面/书名/
 // 版权/前言/目录」前置条目（dat 本身不含这些条目）。FolioZ 同样只在显示
 // 层合成（BuildTree），绝不写回 dat、不混入 g_book->toc。
 // 一条待合成的前置条目：树标签（原版短名）+ 段号（SegKind 0..4）。
@@ -116,6 +105,8 @@ struct ReaderSettings {
     bool tocShowPage = false;    // 一期收尾：目录树节点后显示目标页码（v1.6.6 起默认关，与原版一致）
     std::wstring hiddenTbCmds;   // 一期收尾：工具栏隐藏按钮的命令 ID（逗号分隔，空 = 全显示）
     int ocrVariant = 0;          // 三期：OCR 引擎变体偏好（OcrVariantPref 的 int 值，0=自动）
+    bool explorerShell = false;  // 资源管理器集成：UVZ 封面缩略图 + 悬停书目信息（默认关）
+    bool fileAssoc = false;      // 文件关联：.uvz 双击用 FolioZ 打开（默认关）
 };
 
 ReaderSettings LoadSettings(const std::wstring& iniPath);
