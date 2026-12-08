@@ -22,15 +22,15 @@ int DualGroupOfPage(int pageIndex, bool firstAlone);          // 页 -> 组号�
 int DualGroupStartPage(int group, bool firstAlone);           // 组号 -> 组首个页下标
 std::vector<int> DualGroupPages(int group, int pageCount, bool firstAlone); // 组内页（1 或 2 个）
 
-// ---------- 右下角图片读数（v1.6.2，对照原版阅读器） ----------
+// ---------- 右下角图片读数（v1.6.2） ----------
 // 「首显页」：单页布局（含单页连续）= cur 本人；双页布局（含双页连续）
-// = cur 所在对开组的组首个页（阅读序）。原版取对开的左页——左起装订时
+// = cur 所在对开组的组首个页（阅读序）。取对开的左页——左起装订时
 // 组首即左页；右起装订时组首在右侧槽位，仍取组首（阅读序优先）。
 // cur/pageCount 非法（无书、越界）返回 -1。
 int FirstShownPage(int cur, int pageCount, bool dualLayout, bool firstAlone);
 // 读数文案：seq = 当前页图在全书图片序列中的序号（1 起，含封面/书名/
 // 目录等全部段），total = 全书图片总数；hasDims 时尾随两空格 + W*H
-// （该页图原生像素尺寸，原版同式样）。seq/total 非法返回空串。
+// （该页图原生像素尺寸）。seq/total 非法返回空串。
 std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims);
 std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims,
                                 double dpiX, double dpiY);
@@ -66,10 +66,10 @@ std::array<int, 8> SegmentFirstPages(const std::vector<PageRef>& pages);
 const wchar_t* SegmentName(int seg); // SegKind -> 中文段名
 
 // ---------- 目录树前置段条目合成（v1.6.6） ----------
-// 原版阅读器 的目录树会在 dat 条目之前按段结构合成「封面/书名/
+// 目录树会在 dat 条目之前按段结构合成「封面/书名/
 // 版权/前言/目录」前置条目（dat 本身不含这些条目）。FolioZ 同样只在显示
 // 层合成（BuildTree），绝不写回 dat、不混入 g_book->toc。
-// 一条待合成的前置条目：树标签（原版短名）+ 段号（SegKind 0..4）。
+// 一条待合成的前置条目：树标签（合成短名）+ 段号（SegKind 0..4）。
 struct FrontTocItem {
     std::wstring label;
     int seg;
@@ -77,7 +77,7 @@ struct FrontTocItem {
 // 纯函数：由各段第一页（SegmentFirstPages 结果，源页下标，-1 = 无该段）
 // 与 dat 顶层（深度 1）标题集合决定要合成哪些前置条目。规则：SegKind
 // 0..4 中书里实际有该段（first[seg] >= 0）且 dat 顶层无同名标题的，
-// 依次合成；标签用原版短名（与 SegmentName 的「书名页/版权页」不同）。
+// 依次合成；标签用合成短名（与 SegmentName 的「书名页/版权页」不同）。
 std::vector<FrontTocItem> PlanFrontTocItems(const std::array<int, 8>& first,
                                             const std::set<std::wstring>& topTitles);
 
@@ -102,7 +102,7 @@ struct ReaderSettings {
     int lastPage = 0;            // 会话：上次页（页序列下标）
     bool pipeOn = false;         // 二期：图像处理全局开关
     int alphaBg = 0;             // 二期：强制透明显示底：0 棋盘格 1 白 2 灰 3 黑
-    bool tocShowPage = false;    // 一期收尾：目录树节点后显示目标页码（v1.6.6 起默认关，与原版一致）
+    bool tocShowPage = false;    // 一期收尾：目录树节点后显示目标页码（v1.6.6 起默认关）
     std::wstring hiddenTbCmds;   // 一期收尾：工具栏隐藏按钮的命令 ID（逗号分隔，空 = 全显示）
     int ocrVariant = 0;          // 三期：OCR 引擎变体偏好（OcrVariantPref 的 int 值，0=自动）
     bool explorerShell = false;  // 资源管理器集成：UVZ 封面缩略图 + 悬停书目信息（默认关）
@@ -134,7 +134,7 @@ std::wstring LoadOcrIgnoreForBook(const std::wstring& iniPath, const std::wstrin
 bool SaveOcrIgnoreForBook(const std::wstring& iniPath, const std::wstring& bookPath,
                           const std::wstring& rects);
 
-// ---------- Zip 密码表（[Passwords] 节，明文存储，与原版口径一致） ----------
+// ---------- Zip 密码表（[Passwords] 节，明文存储） ----------
 std::vector<std::wstring> LoadPasswords(const std::wstring& iniPath);
 bool SavePasswords(const std::wstring& iniPath, const std::vector<std::wstring>& pwds);
 // 追加到密码表（已存在则不动，返回 false；新增返回 true）。

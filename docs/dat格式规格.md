@@ -1,10 +1,9 @@
 # dat 格式规格（WP0 定版）
 
-适用范围：原版阅读器 生态的 UVZ/ZIP 包内成员 `BookContents.dat`（目录）与 `BookInfo.dat`（书目），以及包内页图命名规则。本规格是新版阅读器 DatCodec、包体检、资源管理器插件三方共用的唯一口径。
+适用范围：UVZ/ZIP 包内成员 `BookContents.dat`（目录）与 `BookInfo.dat`（书目），以及包内页图命名规则。本规格是新版阅读器 DatCodec、包体检、资源管理器插件三方共用的唯一口径。
 
 证据来源（均为已核材料，非推测）：
 
-- 原版阅读器 解包镜像的静态反汇编（关键地址：目录加载 0x4011A0、行迭代器 0x401390、单行解析 0x401080、全程序唯一解压助手 0x44D340、zlib `uncompress` 0x4D1140）；
 - 真实样本 BookContents.dat（267 条）与 BookInfo.dat 各一份（本地留存，未随本仓库附带）；
 - 自建库下载助手源码 `Bookmark::writeBookcontents`、`BookIntegrity.cpp`、`DownloadControl.cpp`（页图命名全生态统一口径）。
 
@@ -38,7 +37,7 @@
 
 ### 1.3 助手常量头（写出标准头，40 字节全量）
 
-出处：自建库下载助手源码 `Bookmark.cpp` 第 220–222 行（`Bookmark::writeBookcontents`，函数起于第 200 行），原版以 RVA 0xC53A0 的 80 字符十六进制串逐 2 字符解码得到，重建版以 `QByteArray::fromHex` 等价实现：
+出处：自建库下载助手源码 `Bookmark.cpp` 第 220–222 行（`Bookmark::writeBookcontents`，函数起于第 200 行），该常量为 80 字符十六进制串，逐 2 字符解码得到（实现用 `QByteArray::fromHex`）：
 
 ```
 53 53 43 4E 54 53 01 00 00 00 00 00 D9 EA BA 00
@@ -48,7 +47,7 @@
 
 即连续十六进制串 `5353434E5453010000000000D9EABA000101010B8A00000000000000000000000000000000030000`。前 6 字节为 ASCII `SSCNTS`。
 
-注：助手以 `qCompress` 压缩后去掉其 4 字节长度前缀，与原版直调 zlib `compress()` 得到的流等价——写出侧两种做法均可。
+注：助手以 `qCompress` 压缩后去掉其 4 字节长度前缀，与直接调 zlib `compress()` 得到的流等价——写出侧两种做法均可。
 
 ### 1.4 包内成员名
 
@@ -141,7 +140,7 @@
 - 阅读器侧事实：解压字节被**原样**当多字节字符串处理，解析链调用的全是 A 版 API（StrChrA、lstrlenA、IsDBCSLeadByte 做双字节步进），**没有任何代码页转换调用**（全程序 22 处 MultiByteToWideChar 无一落在解析链内）。字节含义由系统 ANSI 代码页决定，中文 Windows 上即 CP936（GBK）。行迭代器显式做 DBCS 首字节跳步，只感知双字节、不转码。
 - **DatCodec 读入**：GBK 优先解码，失败/明显不合时做 UTF-8 嗅探兼容（存量文件两种编码都有）；
 - **DatCodec 写出**：BookContents.dat 与 BookInfo.dat **统一 GBK**；
-- **差异单列**：自建库下载助手现行写出的 `_bookcontents.dat` 是 **UTF-8** 文本（`content->toUtf8()` 后压缩）。原版阅读器按系统 ANSI（GBK）解释这批字节，中文标题必然乱码——此为助手侧既存差异，本规格仅登记，是否跟改由后续决定（本项目不预设）。
+- **差异单列**：自建库下载助手现行写出的 `_bookcontents.dat` 是 **UTF-8** 文本（`content->toUtf8()` 后压缩）。若按系统 ANSI（GBK）解释这批字节，中文标题必然乱码——此为助手侧既存差异，本规格仅登记，是否跟改由后续决定（本项目不预设）。
 
 ---
 
@@ -174,9 +173,9 @@
 
 已定（静态）：BookContents 第 3 字段经 atoi 后原值入树，解析器层无任何加减换算。
 
-实测回填（2026-12-04，Judy 在原版阅读器 中打开 `files/test-wp0.uvz` 实测通过）：
+实测回填（2026-12-04，Judy 打开 `files/test-wp0.uvz` 实测通过）：
 
-- 目录树层级与中文标题显示正确，助手常量头构造的 BookContents.dat 可被原版正常解析；
+- 目录树层级与中文标题显示正确，助手常量头构造的 BookContents.dat 可被正常解析；
 - 点击目录节点跳转：**页码 2 落在标签 `BODY 000002` 页、页码 5 落在标签 `BODY 000005` 页**——即目录页码 N 直接定位正文段 `%06d` 号为 N 的那一页，**不叠加封面/前言/目录等前置段（cov/bok/leg/fow/!00）的页数**，也不做 ±1 换算。
 
 DatCodec/BookSource 口径：目录节点的目标页 = 页序列中正文段文件名号等于该页码的页；页码在正文段无对应页时该节点不可达（点击不跳转）。至此 WP0 全部定案，无未定项。

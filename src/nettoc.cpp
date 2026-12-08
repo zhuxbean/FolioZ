@@ -134,7 +134,7 @@ std::string NetTocKidRandom(const std::string& ss) {
         return x ^ (x >> 31);
     };
     // K 取值域 [0x10, 0x60]：保证任一项字符码（最大 '\'=0x5C）+K 不溢出
-    // 字节——抓包样本 K 为 0x18/0x37、原版固定 0x36 均在此域内；溢出后
+    // 字节——抓包样本 K 为 0x18/0x37/0x36 均在此域内；溢出后
     // 服务端按何种算术解码未经实证，不拿真机请求冒险。
     uint8_t k = static_cast<uint8_t>(0x10 + (next() % 0x51));
     uint8_t filler[7];

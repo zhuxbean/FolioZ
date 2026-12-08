@@ -3646,7 +3646,7 @@ int main(int argc, char** argv) {
         Check(static_cast<int>(big.pages.size()) == 187, "readout: replica book total 187");
         Check(big.FindBodyPage(100) + 1 == 107, "readout: replica body 100 -> image no 107");
 
-        // 文案格式（原版式样：序号 / 总数 + 两空格 + W*H）
+        // 文案格式（序号 / 总数 + 两空格 + W*H）
         Check(FormatImageReadout(107, 187, 1240, 1754, true) == L"107 / 187  1240*1754",
               "readout: format matches original viewer");
         Check(FormatImageReadout(4, 10, 800, 1131, true) == L"4 / 10  800*1131",

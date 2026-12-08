@@ -129,7 +129,7 @@ bool AssembleBook(Book& book, const std::vector<std::wstring>& names,
             pageMembers.push_back(it.second);
         }
     }
-    // cov002 放最后（原版 PDG 规则，Judy 标定）：封面段第 2 页（多为封面
+    // cov002 放最后（PDG 规则，Judy 标定）：封面段第 2 页（多为封面
     // 背面/广告页）不占正文前的位置，整体移到页序列末尾。
     if (book.pages.size() > 1) {
         for (size_t i = 0; i + 1 < book.pages.size(); ++i) {
@@ -172,7 +172,7 @@ bool AssembleBook(Book& book, const std::vector<std::wstring>& names,
         for (size_t i = 0; i < book.toc.size(); ++i)
             book.tocTarget[i] = book.FindBodyPage(book.toc[i].page);
     } else {
-        // 无 dat 回退：按页序列生成平铺目录（对齐原版 0x401430 的回退行为）
+        // 无 dat 回退：按页序列生成平铺目录
         book.hasContentsDat = false;
         for (size_t i = 0; i < book.pages.size(); ++i) {
             const auto& p = book.pages[i];

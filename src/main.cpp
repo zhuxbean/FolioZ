@@ -90,7 +90,7 @@ HINSTANCE g_inst = nullptr;
 HWND g_main = nullptr, g_tree = nullptr, g_view = nullptr, g_status = nullptr;
 HWND g_toolbar = nullptr, g_tabs = nullptr, g_thumbs = nullptr, g_bmList = nullptr;
 HWND g_segCombo = nullptr, g_pageEdit = nullptr, g_pageUnit = nullptr, g_goBtn = nullptr;
-const int kPageUnitW96 = 76; // 页码单元宽 96 DPI 基线（原版阅读器 紧凑单框比例，v1.4.1）
+const int kPageUnitW96 = 76; // 页码单元宽 96 DPI 基线（紧凑单框比例，v1.4.1）
 HWND g_zoomCombo = nullptr, g_zoomEdit = nullptr; // 缩放组合框本体与它的编辑子窗
 HWND g_zoomDisp = nullptr; // 缩放显示态（自绘只读，v1.4.1 兜底形态）：常态占槽位，真组合框仅交互时亮出
 ZoomBoxState g_zoomState = ZoomBoxState::Display; // Display 时真组合框必隐藏（选区无从显示的不变量）
@@ -1544,7 +1544,7 @@ void UpdateStatus() {
         if (g_rot != 0) info += L" · 旋转 " + std::to_wstring(g_rot * 90) + L"°";
         if (g_pipeOn) info += L" · 图像处理开"; // 全局处理开关的状态栏指示
         SendMessageW(g_status, SB_SETTEXTW, 2, reinterpret_cast<LPARAM>(info.c_str()));
-        // 右下角图片读数（v1.6.2，对照原版）：首显页在全书完整图片序列
+        // 右下角图片读数（v1.6.2）：首显页在全书完整图片序列
         // （Book::pages，8 段全含）中的序号/总数 + 该页图原生像素尺寸。
         // 尺寸走 ProbePageDimsRaw（源页原生口径：不经旋转/管线/缩放，
         // PDF 为 MediaBox×150 DPI 的渲染目标尺寸，与渲染产物逐像素一致）。
@@ -2511,7 +2511,7 @@ std::wstring AcpToWide(const std::string& s) {
 }
 
 // ---------- 目录树长标题换行 ----------
-// 对照 原版阅读器：长标题折成 2~3 行完整显示，短条目仍占 1 行。
+// 长标题折成 2~3 行完整显示，短条目仍占 1 行。
 // TreeView 原生只画单行文本，长标题会被截断。做法：
 //   1) 树加 TVS_NONEVENHEIGHT（逐项变高 iIntegral 在真机上以此风格为准），
 //      再加 TVS_NOHSCROLL（折行后文本不再需要横向滚动）；
@@ -2650,7 +2650,7 @@ void TreeApplyWrapIfNeeded() {
 // 宽度折行，逐行绘制）。
 // 连接线与 chevron 的位置口径与系统一致（见 Wine comctl32 treeview.c
 // 的 TREEVIEW_DrawItemLines），只是纵向中心从“整行居中”改为“首行
-// 居中”，与 原版阅读器 的观感一致；命中测试本就是按列（x）判定，
+// 居中”；命中测试本就是按列（x）判定，
 // 按钮纵向位置不影响点击展开/收起。
 LRESULT TreeDrawItem(LPNMTVCUSTOMDRAW cd) {
     HWND tree = g_tree;
@@ -2832,7 +2832,7 @@ void ExpandTree(HTREEITEM item, bool expand) { ExpandTreeH(g_tree, item, expand)
 void BuildTree() {
     TreeView_DeleteAllItems(g_tree);
     if (!g_book) return;
-    // v1.6.6：原版按段结构在 dat 条目之前合成「封面/书名/版权/前言/目录」
+    // v1.6.6：按段结构在 dat 条目之前合成「封面/书名/版权/前言/目录」
     // 前置条目（dat 本身不含；纯显示，不入 g_book->toc、绝不写回 dat）。
     // lParam 用负数编码 -(seg+1) 与 dat 条目下标（>=0）区分；不带页码后缀。
     if (g_book->hasContentsDat) {
@@ -3384,7 +3384,7 @@ LRESULT CALLBACK ZoomDispProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
 
 // 组合框编辑子窗子类：回车 = 提交，Esc = 还原并把焦点还给视图
 // （与页码输入框 PageEditSubProc 同一口径，别让焦点滞留挡住翻页键）。
-// 页码单元外框（v1.4.1 改原版阅读器 式样）：一个扁平 1px 边
+// 页码单元外框（v1.4.1）：一个扁平 1px 边
 // 框的紧凑单框，白底；框内由无边框页码编辑控件满幅盖住，文本是
 // 「当前页 /总页数」同字同色一串（斜杠前一空格、后不留空格，如
 // 「2 /417」）——不再分「页码编辑＋灰字总数」两段。
@@ -3607,8 +3607,8 @@ void BuildToolbar() {
                                 0, 0, 0, 0, g_main, reinterpret_cast<HMENU>(950), g_inst, nullptr);
     SendMessageW(g_toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     struct Btn { int icon; int cmd; BYTE style; };
-    // 排列顺序对齐原版工具栏：文件 → 目录窗 → 圆形翻页钮 → 显示模式（叠页/双页/单页/适合）
-    // → 缩放（先缩小后放大，原版中间是缩放下拉） → 旋转 → 转 PDF / 体检。
+    // 工具栏排列顺序：文件 → 目录窗 → 圆形翻页钮 → 显示模式（叠页/双页/单页/适合）
+    // → 缩放（先缩小后放大，中间是缩放下拉） → 旋转 → 转 PDF / 体检。
     // 只含已实现功能；打印/OCR/图像处理等未实现项不占位。
     const Btn btns[] = {
         {TI_OPEN, IDM_OPEN, BTNS_BUTTON},
@@ -3819,7 +3819,7 @@ void PositionZoomCombo() {
 }
 
 // 工具栏右侧控件随页同步：分段下拉选中当前段、页码框刷新。页码框
-// 文本 = 「当前页 /总页数」单串（原版式样，v1.4.1）；编辑聚焦时不
+// 文本 = 「当前页 /总页数」单串（v1.4.1）；编辑聚焦时不
 // 抢文本（聚焦瞬间已由 PageEditSubProc 还原为纯页码供键入）。
 void SyncToolbarPageBox() {
     if (!g_toolbar) return;
@@ -4287,7 +4287,7 @@ void OpenBookFromPath(std::wstring path, int initialPage = -1, bool quiet = fals
 
 // ---------- 底部书标签栏（自绘控件） ----------
 // 一书一签（签文 = 书名），按打开顺序排，活动签高亮；放不下时左端出
-// ◀▶ 滚动箭头（照原版阅读器 底部切换条）。关闭三路：签上 ✕、
+// ◀▶ 滚动箭头。关闭三路：签上 ✕、
 // 中键、右键菜单。几何在 ComputeTabGeom 里一次算清，绘制与命中共用。
 void ComputeTabGeom(int clientW) {
     g_tabGeom.clear();
@@ -4636,7 +4636,7 @@ LRESULT CALLBACK BookTabsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 static wchar_t tipBuf[1024];
                 if (g_tabHover >= 0 && g_tabHover < static_cast<int>(g_bookTabs.size())) {
                     const BookTabState& t = *g_bookTabs[static_cast<size_t>(g_tabHover)];
-                    // 书名 + 换行 + 全路径（原版悬停同式样）。文案走
+                    // 书名 + 换行 + 全路径。文案走
                     // viewlogic 纯函数：书名来自书文件、无长度约束，定长
                     // 缓冲直接 swprintf_s 拼会触发 UCRT 约束违反（v1.6.4
                     // A3，与 v1.6.2 书签两处同一类隐患）；纯函数已显式
@@ -8042,7 +8042,7 @@ void DoExportImages() {
 }
 
 // ---------- 工具：图像处理对话框（二期 ⑫） ----------
-// 布局参照原版：左参数、右预览；滑杆与下拉框用代码创建（模板只支持预置类）。
+// 布局：左参数、右预览；滑杆与下拉框用代码创建（模板只支持预置类）。
 // 控件 ID：滑杆 2660-2671、预设下拉 2682、底色下拉 2683、预览 2650。
 // v1.3.0 数值控件改造：每个滑杆配「－ 步进钮＋数值框＋＋ 步进钮」三件套
 // （代码创建）：数值框 ID = 2800+序号*3、－ = +1、＋ = +2（序号见

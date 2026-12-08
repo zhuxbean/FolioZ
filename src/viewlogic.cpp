@@ -98,7 +98,7 @@ int FirstShownPage(int cur, int pageCount, bool dualLayout, bool firstAlone) {
 namespace {
 // 读数文案的公共实现：dpiSlot=true（7 参口径）时 DPI 位置恒有内容——
 // 有值写数字，未知写横杠 "-"（v3.1.5，Mars：没有 dpi 就显示横杠）；
-// dpiSlot=false（旧 5 参口径）时保持原版式样，不写 DPI 段。
+// dpiSlot=false（旧 5 参口径）时不写 DPI 段。
 std::wstring FormatImageReadoutImpl(int seq, int total, int w, int h, bool hasDims,
                                     double dpiX, double dpiY, bool dpiSlot) {
     if (seq < 1 || total < 1 || seq > total) return L"";
@@ -316,7 +316,7 @@ const wchar_t* SegmentName(int seg) {
 
 std::vector<FrontTocItem> PlanFrontTocItems(const std::array<int, 8>& first,
                                             const std::set<std::wstring>& topTitles) {
-    // 原版短名（注意与 SegmentName 不同：第 2/3 段是「书名」「版权」）。
+    // 合成短名（注意与 SegmentName 不同：第 2/3 段是「书名」「版权」）。
     static const wchar_t* kShort[5] = {L"封面", L"书名", L"版权", L"前言", L"目录"};
     std::vector<FrontTocItem> out;
     for (int seg = 0; seg < 5; ++seg) {
