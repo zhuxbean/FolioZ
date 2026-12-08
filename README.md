@@ -1,6 +1,6 @@
 # FolioZ
 
-轻量、快速的 Windows 电子书阅读器，面向 UVZ/ZIP 图书包生态：打开即读，带目录树、缩略图、双页/连续阅读、图像处理管线、OCR 与包体检修复。
+轻量、快速的 Windows 电子书阅读器，面向 UVZ/ZIP 图书包生态：打开即读。
 
 当前版本 **v3.1.6**，可从本仓库的 [Releases](https://github.com/zhuxbean/FolioZ/releases) 下载 `FolioZ.exe`（主程序）与 `FolioZThumb.dll`（资源管理器缩略图组件，可选）。纯 Win32 / C++ 实现，单文件绿色运行，无需安装。
 
@@ -26,7 +26,7 @@
 ## 仓库结构
 
 - `src/` — 全部源码（纯 Win32 / C++，无 Qt 依赖）；`src/third_party/miniz/` 为 vendored 的 miniz（public domain，许可见其目录内 LICENSE）；`src/third_party/onnxruntime/` 仅含 ONNX Runtime 的官方头文件，运行时在组件包中动态加载 `onnxruntime.dll`，不静态链接
-- `docs/` — 《开发计划》与《dat 格式规格》（BookContents.dat / BookInfo.dat 格式的定版规格）
+- `docs/` — 《dat 格式规格》（`BookContents.dat` / `BookInfo.dat` 的定版规格）、《架构与技术决策》（总体架构与已落定的技术决策，即 `docs/开发计划_新版UVZ阅读器.md`）、《资源管理器集成》
 - `samples/` — `test-wp0.uvz`：全合成的最小测试包（自制的目录、书目与标注页图），可直接用 FolioZ 打开验证
 - `FolioZ.svg` — 程序图标的**矢量母版**（图标各档位帧均由它经渲染管线生产；工具栏图标的 SVG 源与渲染脚本在 `src/icons/`）
 - `build.sh` — 一键构建脚本；`tools/` — 构建辅助脚本
