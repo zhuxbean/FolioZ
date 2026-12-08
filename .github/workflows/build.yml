@@ -12,6 +12,7 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -33,17 +34,17 @@ jobs:
           cmd /c mklink /J "build\winrtshadow\winrt" "$($cppwinrt -replace '/', '\')\winrt"
 
       - name: Configure
-        run: cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S src -B build -G "Visual Studio 17 2022" -A x64
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build build --config Release
 
       - name: Stage artifacts
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item build/uvzreader.exe dist/FolioZ.exe
-          Copy-Item build/FolioZThumb.dll dist/FolioZThumb.dll
+          Copy-Item build/Release/uvzreader.exe dist/FolioZ.exe
+          Copy-Item build/Release/FolioZThumb.dll dist/FolioZThumb.dll
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
