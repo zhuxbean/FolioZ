@@ -1,15 +1,6 @@
-// thumbtest：FolioZThumb.dll 的离线测试程序（不随产品发布）。
-// 用法：thumbtest.exe <test-wp0.uvz 路径> [FolioZThumb.dll 路径] [输出 BMP 路径] [大包路径]
-//   默认 DLL 路径 = 程序同目录 FolioZThumb.dll；默认 BMP = 程序同目录 thumb-out.bmp。
-//   第 4 个参数（可选）= >512 MB 的大包路径（/tmp 合成，不进仓库）；给了才测大包。
-// 测 5 件事（任一失败退出码 1）：
-//   1. 页名分类 / 封面挑选（与 BookSource 同口径的单元测试）；
-//   2. IThumbnailProvider：流初始化 → GetThumbnail(256) → 存 BMP → 非白校验；
-//   3. IQueryInfo：IPersistFile::Load → GetInfoTip → 核对样书的 6 个字段；
-//   3b. 大包（>512 MB）：随机读中央目录 + 单条目抽取、DLL 两提供程序同样出图/出提示、
-//       旧整包读入在该包上必败（对照，证明测试确实覆盖了新路径）；
-//   4. DllRegisterServer / DllUnregisterServer：注册表键写入与清除；
-//   另有反向测试：非 ZIP 文件调 GetThumbnail 必须优雅失败、不崩溃。
+// thumbtest：FolioZThumb.dll 离线测试（不随产品发布）。任一失败退出码 1。
+// 用法：thumbtest.exe <test-wp0.uvz> [DLL 路径] [输出 BMP] [大包路径]（默认 DLL/BMP 在程序同目录；第 4 参给了才测大包）。
+// 测：页名分类/封面挑选、IThumbnailProvider 出图、IQueryInfo 字段核对、大包随机读（旧整包读入在该包必败作对照）、注册/注销键；另有非 ZIP 优雅失败的反向测试。
 #include <windows.h>
 
 #include <objidl.h>

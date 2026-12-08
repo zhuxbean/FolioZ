@@ -50,8 +50,7 @@ bool AllDigits(const std::wstring& s, size_t from, size_t count) {
     return true;
 }
 
-// 规格第 5 节：按主名分类。主名（去扩展名）恒为 6 字符：
-// cov/bok/leg/fow/att/bac + 3 位序号；'!' + 5 位；或纯 6 位正文号。
+// 按主名分类：主名恒 6 字符（cov/bok/leg/fow/att/bac+3 位、'!'+5 位或纯 6 位正文号）。
 bool ClassifyPage(const std::wstring& baseName, SegKind& seg, int& num) {
     size_t dot = baseName.rfind(L'.');
     if (dot == std::wstring::npos || dot == 0 || dot + 1 >= baseName.size()) return false;
@@ -91,8 +90,7 @@ DatKind ClassifyDat(const std::wstring& baseName) {
     return DatKind::None;
 }
 
-// 共享装配：names 为来源内全部成员名（可含路径前缀）；
-// readByName 按原始成员名读字节。pageMembers 输出与 pages 等长的原始成员名。
+// 共享装配：readByName 按原始成员名读字节，pageMembers 与 pages 等长。
 bool AssembleBook(Book& book, const std::vector<std::wstring>& names,
                   const std::function<bool(const std::wstring&, std::vector<uint8_t>&)>& readByName,
                   std::vector<std::wstring>& pageMembers, std::wstring& err) {
@@ -129,8 +127,7 @@ bool AssembleBook(Book& book, const std::vector<std::wstring>& names,
             pageMembers.push_back(it.second);
         }
     }
-    // cov002 放最后（PDG 规则，Judy 标定）：封面段第 2 页（多为封面
-    // 背面/广告页）不占正文前的位置，整体移到页序列末尾。
+    // cov002 移到页序列末尾（PDG 规则）。
     if (book.pages.size() > 1) {
         for (size_t i = 0; i + 1 < book.pages.size(); ++i) {
             if (book.pages[i].seg == SegKind::Cov && book.pages[i].number == 2) {
@@ -371,8 +368,7 @@ std::unique_ptr<Book> OpenBook(const std::wstring& path, std::wstring& err,
         nameIdx.push_back(i);
     }
     if (anyEncrypted) {
-        // ZipCrypto：依次用候选密码试解探针条目，CRC 定案；全落空明确报错。
-        // 探针若是 AES 加密条目（与 ZipCrypto 两套算法）直接判不支持，不问密码。
+        // ZipCrypto 依次试候选密码、CRC 定案；探针为 AES 加密时直接判不支持。
         bool hit = false;
         if (opt) {
             mz_zip_archive_file_stat pst;

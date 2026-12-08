@@ -1,5 +1,4 @@
-// OCR 子系统纯逻辑实现（契约见 ocr.h）。无 GUI 依赖；ProbeOcrPack 用
-// Win32 文件 API（uvzcore 既有口径，测试在 Wine 下以真实临时目录验证）。
+// OCR 纯逻辑实现（契约见 ocr.h），无 GUI 依赖。
 #include "ocr.h"
 
 #include <windows.h>
@@ -27,9 +26,7 @@ void RotatePointCw(double x, double y, int W, int H, int deg, double& rx, double
 
 OcrBox MapBoxImpl(const OcrCoordXform& xf, const OcrBox& b, bool toSource) {
     if (b.Empty()) return b;
-    // 变换链（源图 -> OCR 输入图）：源点 -[顺时针 rotDeg]-> 旋转帧
-    // -[减 off]-> 全分辨率显示页帧 -[× inScale]-> OCR 输入帧。
-    // toSource 走逆链：÷ inScale -> 加 off -> 逆旋转（= 顺时针 360-deg）。
+    // 变换链：源图 -> 旋转 -> 减 off -> ×inScale -> 输入图；toSource 走逆链。
     double xs[4] = {static_cast<double>(b.x0), static_cast<double>(b.x1),
                     static_cast<double>(b.x0), static_cast<double>(b.x1)};
     double ys[4] = {static_cast<double>(b.y0), static_cast<double>(b.y0),
@@ -239,8 +236,7 @@ void MergeParagraphs(OcrPageResult& r) {
 }
 
 std::wstring BuildPlainText(const OcrPageResult& r) {
-    // 段内各行是同一逻辑行的视觉折行，直连即原文（CJK 口径）；段间空行。
-    // blocks 为空（未跑段落合并）时退化为逐行 CRLF 相接。
+    // 段内行直连，段间空行；blocks 为空时逐行 CRLF 相接。
     std::wstring out;
     if (!r.blocks.empty()) {
         bool firstBlock = true;
@@ -330,8 +326,7 @@ OcrPackProbe ProbeOcrPack(const std::wstring& baseDir) {
 }
 
 PackModelSet ProbePackModelSet(const std::wstring& packDir, int variant) {
-    // 包内模型布局（与包内 README 一致，文件名保留上游原名以便溯源）：
-    // v4: models/ch_PP-OCRv4_det_infer.onnx 等；v5: models-v5/…。
+    // 模型布局：v4 在 models/，v5 在 models-v5/，文件名保留上游原名。
     static const wchar_t* kV4Det = L"models\\ch_PP-OCRv4_det_infer.onnx";
     static const wchar_t* kV4Cls = L"models\\ch_ppocr_mobile_v2.0_cls_infer.onnx";
     static const wchar_t* kV4Rec = L"models\\ch_PP-OCRv4_rec_infer.onnx";

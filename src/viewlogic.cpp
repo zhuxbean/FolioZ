@@ -32,8 +32,7 @@ bool IniSetInt(const std::wstring& path, const wchar_t* section, const wchar_t* 
     return IniSetString(path, section, key, std::to_wstring(value));
 }
 
-// profile API 只有在文件带 UTF-16LE BOM 时才按 Unicode 读写；
-// 新建/空文件先写 BOM，否则中文路径与书签名会被按 ANSI 代码页写坏。
+// profile API 只在文件带 UTF-16LE BOM 时按 Unicode 读写；新建/空文件先写 BOM，否则中文会被按 ANSI 写坏。
 void EnsureUnicodeIni(const std::wstring& path) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -88,7 +87,7 @@ std::vector<int> DualGroupPages(int group, int pageCount, bool firstAlone) {
     return out;
 }
 
-// ---------- 右下角图片读数（v1.6.2） ----------
+// ---------- 右下角图片读数 ----------
 int FirstShownPage(int cur, int pageCount, bool dualLayout, bool firstAlone) {
     if (cur < 0 || pageCount <= 0 || cur >= pageCount) return -1;
     if (!dualLayout) return cur;
@@ -96,9 +95,7 @@ int FirstShownPage(int cur, int pageCount, bool dualLayout, bool firstAlone) {
 }
 
 namespace {
-// 读数文案的公共实现：dpiSlot=true（7 参口径）时 DPI 位置恒有内容——
-// 有值写数字，未知写横杠 "-"（v3.1.5，Mars：没有 dpi 就显示横杠）；
-// dpiSlot=false（旧 5 参口径）时不写 DPI 段。
+// dpiSlot=true 时 DPI 段恒有内容：有值写数字，未知写 "-"；false 时不写 DPI 段。
 std::wstring FormatImageReadoutImpl(int seq, int total, int w, int h, bool hasDims,
                                     double dpiX, double dpiY, bool dpiSlot) {
     if (seq < 1 || total < 1 || seq > total) return L"";
@@ -133,7 +130,7 @@ std::wstring FormatImageReadout(int seq, int total, int w, int h, bool hasDims,
     return FormatImageReadoutImpl(seq, total, w, h, hasDims, dpiX, dpiY, true);
 }
 
-// ---------- 源图像字节 DPI 解析（WIC 无元数据时的兜底，v3.1.5） ----------
+// ---------- 源图像字节 DPI 解析 ----------
 // 只认内嵌的真实值：找到才返回 true；未找到返回 false，绝不给默认值。
 namespace {
 
@@ -148,10 +145,7 @@ uint32_t RdU32(const uint8_t* p, bool le) {
                  (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]));
 }
 
-// TIFF IFD0 的 Resolution：XResolution 0x011A、YResolution 0x011B
-//（RATIONAL = num/den 两个 uint32）、ResolutionUnit 0x0128（SHORT：
-// 2=英寸，3=厘米，1=无单位则视为未找到）。p 指向 TIFF 头（"II*\0" /
-// "MM\0*"），EXIF 的 APP1 段去掉 "Exif\0\0" 后也是这个布局。
+// TIFF IFD0：XResolution 0x011A、YResolution 0x011B（RATIONAL）、ResolutionUnit 0x0128（2=英寸 3=厘米 1=无单位视为未找到）；EXIF APP1 去掉 "Exif\0\0" 后同此布局。
 bool ParseTiffDpi(const uint8_t* p, size_t n, double& dx, double& dy) {
     if (n < 8) return false;
     bool le;
@@ -172,8 +166,7 @@ bool ParseTiffDpi(const uint8_t* p, size_t n, double& dx, double& dy) {
         uint32_t cnt = RdU32(p + pos + 4, le);
         const uint8_t* val = p + pos + 8;
         if (tag == 0x011A || tag == 0x011B) {
-            // RATIONAL：count 个 num/den；只要第 1 个。8 字节存不进值域，
-            // val 字段放的是偏移。
+            // RATIONAL 只取第 1 个；值域放不下时 val 字段存偏移。
             if (type == 5 && cnt >= 1) {
                 uint32_t off = RdU32(val, le);
                 if (off + 8 <= n) {
@@ -286,8 +279,7 @@ bool ParseImageDpiFromBytes(const std::vector<uint8_t>& bytes, double& dpiX, dou
 }
 
 std::wstring BuildTabTooltip(const std::wstring& title, const std::wstring& path) {
-    // 与 v1.6.2 书签两处同一口径：显式截断 + 省略号，长度恒有界
-    // （<= 200+1 + 2 + 400+1），调用方定长缓冲怎么接都不会溢出。
+    // 显式截断 + 省略号，长度恒有界，定长缓冲不会溢出。
     std::wstring t = title;
     if (t.size() > 200) t = t.substr(0, 200) + L"…";
     std::wstring p = path;
@@ -357,9 +349,7 @@ ReaderSettings LoadSettings(const std::wstring& iniPath) {
     s.pipeOn = IniGetInt(iniPath, L"Pipe", L"Enabled", 0) != 0;
     int ab = IniGetInt(iniPath, L"Pipe", L"AlphaBg", 0);
     s.alphaBg = (ab >= 0 && ab <= 3) ? ab : 0;
-    // v1.6.6 一次性迁移：TocPageV166 标记不存在时不采信旧版存下的
-    // TocShowPage（旧默认开），一律关；标记存在后按存值走（用户可在
-    // 设置里重新勾开并被持久化）。SaveSettings 每次都补写标记键。
+    // 一次性迁移：无 TocPageV166 标记时不采信旧存的 TocShowPage（旧默认开），一律关；有标记后按存值走。SaveSettings 每次补写标记。
     bool tocMigrated = IniGetInt(iniPath, L"View", L"TocPageV166", 0) != 0;
     s.tocShowPage = tocMigrated && IniGetInt(iniPath, L"View", L"TocShowPage", 0) != 0;
     s.explorerShell = IniGetInt(iniPath, L"View", L"ExplorerShell", 0) != 0;
@@ -372,7 +362,7 @@ ReaderSettings LoadSettings(const std::wstring& iniPath) {
 
 bool SaveSettings(const std::wstring& iniPath, const ReaderSettings& s) {
     EnsureUnicodeIni(iniPath);
-    bool ok = true; // &= 不短路：失败也把其余项写完，只汇总成败（v1.6.4 B1）
+    bool ok = true; // &= 不短路：失败也写完其余项，只汇总成败
     ok &= IniSetInt(iniPath, L"Window", L"HasRect", s.hasWindowRect ? 1 : 0);
     ok &= IniSetInt(iniPath, L"Window", L"X", s.winX);
     ok &= IniSetInt(iniPath, L"Window", L"Y", s.winY);
@@ -396,7 +386,7 @@ bool SaveSettings(const std::wstring& iniPath, const ReaderSettings& s) {
     ok &= IniSetInt(iniPath, L"Pipe", L"Enabled", s.pipeOn ? 1 : 0);
     ok &= IniSetInt(iniPath, L"Pipe", L"AlphaBg", s.alphaBg);
     ok &= IniSetInt(iniPath, L"View", L"TocShowPage", s.tocShowPage ? 1 : 0);
-    ok &= IniSetInt(iniPath, L"View", L"TocPageV166", 1); // v1.6.6 迁移标记（见 LoadSettings）
+    ok &= IniSetInt(iniPath, L"View", L"TocPageV166", 1); // 迁移标记（见 LoadSettings）
     ok &= IniSetInt(iniPath, L"View", L"ExplorerShell", s.explorerShell ? 1 : 0);
     ok &= IniSetInt(iniPath, L"View", L"FileAssoc", s.fileAssoc ? 1 : 0);
     ok &= IniSetString(iniPath, L"View", L"HiddenTbCmds", s.hiddenTbCmds);
@@ -532,7 +522,7 @@ bool ZoomFocusClearSel(bool editFocused, bool userTouched) {
     return editFocused && !userTouched;
 }
 
-// ---------- 缩放框显示/编辑状态机（v1.4.1） ----------
+// ---------- 缩放框显示/编辑状态机 ----------
 ZoomBoxState ZoomBoxTransition(ZoomBoxState s, ZoomBoxEvent e) {
     using S = ZoomBoxState;
     using E = ZoomBoxEvent;
@@ -555,7 +545,7 @@ ZoomBoxState ZoomBoxTransition(ZoomBoxState s, ZoomBoxEvent e) {
     return S::Display;
 }
 
-// ---------- 主窗口初始状态（v1.4.1） ----------
+// ---------- 主窗口初始状态 ----------
 bool RectVisibleOnAnyMonitor(const WinRectI& r, const std::vector<WinRectI>& monitors) {
     if (r.w <= 0 || r.h <= 0) return false;
     for (const auto& m : monitors) {
@@ -605,8 +595,7 @@ std::vector<int> ComputePrintPages(int total, PrintRangeMode mode, int current,
             lo = hi = current;
             break;
         case PrintRangeMode::Range:
-            // 只钳 from 的下限与 to 的上限；整段落在书外时 hi<lo → 空集，
-            // 不把越界范围偷偷折到最后一页。
+            // 整段落在书外时 hi<lo → 空集，不把越界范围折到最后一页。
             lo = std::max(from1, 1) - 1;
             hi = std::min(to1, total) - 1;
             if (hi < lo) return out;
@@ -755,9 +744,7 @@ std::vector<BookmarkItem> LoadBookmarks(const std::wstring& iniPath) {
 
 bool SaveBookmarks(const std::wstring& iniPath, const std::vector<BookmarkItem>& items) {
     EnsureUnicodeIni(iniPath);
-    // 失败保护（v1.6.4 B1）：先探写 Count——INI 完全不可写时在此返回
-    // false，旧 [Bookmarks] 整段原样保留；探写成功后才清段重写，中途
-    // 失败汇总返回 false（调用方提示用户，内存中的书签仍在）。
+    // 失败保护：先探写 Count，INI 不可写时旧 [Bookmarks] 原样保留、返回 false；探写成功后才清段重写。
     if (!IniSetInt(iniPath, L"Bookmarks", L"Count", static_cast<int>(items.size())))
         return false;
     bool ok = WritePrivateProfileStringW(L"Bookmarks", nullptr, nullptr, iniPath.c_str()) != FALSE;
@@ -796,7 +783,7 @@ std::vector<size_t> BookmarkIndicesForBook(const std::vector<BookmarkItem>& item
     return out;
 }
 
-// ---------- 剪贴板导入（v3.1.6） ----------
+// ---------- 剪贴板导入 ----------
 namespace {
 
 // datcodec 的 Trim/SplitLines 在其匿名命名空间，不跨文件；这里自备一份。
@@ -826,14 +813,8 @@ std::vector<std::wstring> ClipSplitLines(const std::wstring& text) {
 
 } // namespace
 
-// 剪贴板键 → FolioZ 键。映射口径来自显SS v6.0.3 的两条路径：
-// formatBookInfo 的固定 10 字段（书名、ss号、作者、出版社、出版日期、ISBN号、
-// 页数、中图分类号、dxNumber、URL）与 GetBookInfoByHtml 从详情页 dd/li 行
-// 抓的标签（冒号前原文，如 内容简介）；复制模式会跳过「内容提要」标签的行，
-// 但标成「内容简介」的行会原样进剪贴板，故 内容简介 / 内容提要 / 摘要
-// 三种写法都认到 内容提要（冒号、等号两种分隔符都认）。
-// 映射表之外的键：恰好等于 16 个已知键之一的直通，其余忽略；
-// ISBN号 / URL 在 FolioZ 的 16 键之外，按未知键原样保留（保存时写回）。
+// 剪贴板键 → FolioZ 键：映射来自显SS 的固定 10 字段与详情页抓取标签；内容简介/内容提要/摘要都认到 内容提要。
+// 映射表外：恰为 16 个已知键之一的直通，其余忽略；ISBN号/URL 按未知键原样保留。
 std::vector<std::wstring> ParseClipboardBookInfo(const std::wstring& text, BookInfoData& out) {
     static const std::pair<const wchar_t*, const wchar_t*> kKeyMap[] = {
         {L"书名", L"书名"},
@@ -886,8 +867,7 @@ std::vector<std::wstring> ParseClipboardBookInfo(const std::wstring& text, BookI
     return imported;
 }
 
-// 内容提要多行框的值写回前折成单行（v3.1.6）：\r\n 折成一个空格，
-// 单独的 \r 或 \n 各折成一个空格。
+// 内容提要写回前折成单行：\r\n 折成一个空格，单独的 \r 或 \n 各折成一个空格。
 std::wstring FlattenBookInfoValue(const std::wstring& v) {
     std::wstring out;
     out.reserve(v.size());

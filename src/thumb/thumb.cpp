@@ -1,11 +1,7 @@
-// FolioZThumb.dll：Windows 资源管理器集成（COM in-proc server）。
-// 两个处理程序共用一个 DLL、一个开关（主程序设置里统一注册/注销）：
-//   1. 缩略图 IThumbnailProvider（CLSID kClsidUvThumb）：.uvz → 封面（cover.cpp）
-//   2. 悬停信息提示 IQueryInfo（CLSID kClsidUvInfoTip）：.uvz → BookInfo.dat
-//      书目信息（infotip.cpp）
-// 仅 .uvz，不碰 .pdf / .zip；HKCU per-user 注册，无需管理员；
-// Explorer 进程里不弹界面、不联网、不写文件；损坏包优雅失败（返回错误
-// HRESULT），绝不卡住或崩溃 Explorer。
+// FolioZThumb.dll：资源管理器集成（COM in-proc server）。两个处理程序共用一个 DLL、一个开关：
+//   1. 缩略图 IThumbnailProvider：.uvz → 封面（cover.cpp）
+//   2. 悬停信息提示 IQueryInfo：.uvz → BookInfo.dat 书目信息（infotip.cpp）
+// 仅 .uvz；HKCU per-user 注册；Explorer 进程里不弹界面、不联网、不写文件；损坏包优雅失败，绝不卡住或崩溃 Explorer。
 #include <windows.h>
 
 #include <objidl.h>

@@ -1,6 +1,5 @@
 #pragma once
-// DatCodec：BookContents.dat / BookInfo.dat 的解析与写出。
-// 严格按《dat 格式规格》（files/dat格式规格.md）实现；解析失败降级为「无目录」，不抛异常。
+// DatCodec：BookContents.dat / BookInfo.dat 解析与写出；解析失败降级为「无目录」，不抛异常。
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -31,10 +30,7 @@ ContentsDiag DiagnoseBookContents(const uint8_t* data, size_t len, BookContentsR
 // 写出：助手常量头（规格 1.3）+ zlib compress(GBK 文本)，行尾 CRLF。
 std::vector<uint8_t> WriteBookContents(const std::vector<TocEntry>& entries);
 
-// 给全部条目统一加页码偏移（钳到 >= 0）。目录预览框「写回」共用此一处：
-// **只动 page，绝不碰 field5**——field5 是 PageType 存储值（真实书恒 5，
-// 即原始值 6），与页码无关；v1.6.3 前预览写回误把 field5 改成页码，
-// v1.6.4 起以此函数为唯一偏移实现并有往返测试守住。
+// 给全部条目加页码偏移（钳到 >= 0）；只动 page，绝不碰 field5（PageType 存储值，与页码无关）。
 void ApplyTocPageOffset(std::vector<TocEntry>& entries, int offset);
 
 struct BookInfoData {
@@ -52,7 +48,7 @@ struct BookInfoData {
     }
 };
 
-// ---------- 目录树编辑（一期收尾「编辑目录」）：对扁平条目表的操作 ----------
+// ---------- 目录树编辑 ----------
 // 子树 = 条目 i 起、后续深度 > depth(i) 的连续条目。返回子树尾后下标（exclusive）。
 size_t TocSubtreeEnd(const std::vector<TocEntry>& e, size_t i);
 // 同级交换：与上一个/下一个同深度兄弟的子树整体互换位置；无同级兄弟返回 false。
@@ -64,7 +60,7 @@ bool TocDemote(std::vector<TocEntry>& e, size_t i);
 // 删除整棵子树。
 void TocDeleteSubtree(std::vector<TocEntry>& e, size_t i);
 
-// ---------- BookInfo 表单编辑（一期收尾） ----------
+// ---------- BookInfo 表单编辑 ----------
 // 已知键（《dat 格式规格》3.2 的 16 键，表单顺序即此序）。
 const std::vector<std::wstring>& KnownInfoKeys();
 // 设键值：已有键原位改值（保序），没有则按已知键顺序插到合适位置（未知键原样保留）。
@@ -72,6 +68,5 @@ void InfoSetKey(BookInfoData& info, const std::wstring& key, const std::wstring&
 
 BookInfoData ParseBookInfo(const uint8_t* data, size_t len);
 
-// 写出 BookInfo.dat：GBK 编码、CRLF、单节 [General Information]，键序按 kv 原序
-//（含未知键原样保留，规格 3.2/3.3）。
+// 写出 BookInfo.dat：GBK、CRLF、单节 [General Information]，键序按 kv 原序，未知键原样保留。
 std::vector<uint8_t> WriteBookInfo(const BookInfoData& info);

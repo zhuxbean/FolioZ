@@ -1,24 +1,6 @@
-// Windows.Data.Pdf 渲染服务（C++/WinRT，仅主程序链接）。
-//
-// 旧实现：每次渲染临时起一个工作线程做
-// WinRT.get()，调用线程（UI 的 STA）join 等待。首个线程创建的
-// PdfDocument 被缓存后由后续线程复用——跨线程复用把调用编组回已退出
-// 的创建线程，永久阻塞；UI 线程又在 join 上等它，构成 AB-BA 跨线程
-// 互等死锁（真机 Event 1002, HangType=Cross-thread：417 页 PDF 打开后
-// 封面渲染成功、第二页起冻死）。
-//
-// 现架构（单向依赖，无环可死）：
-// - 一条进程级专用渲染线程（懒启动，MTA），独占 PdfDocument 缓存：
-// 文档只在这条线程上创建和使用，永不跨线程复用。
-// - 所有 WinRT.get() 只出现在这条线程上；它从不等待本进程任何其他
-// 线程（结果经事件/PostMessage 式回调送出，均为非阻塞投递）。
-// - 同步通道（导出/打印/自检等非交互路径）：调用方在请求事件上等待；
-// 等待带消息泵（MsgWaitForMultipleObjects），即便某种完成路径需要
-// 调用方 STA 投递也能被泵到——等待方与渲染线程之间不存在互等。
-// - 异步通道（视图/缩略图）：请求排队（可取消），完成后回调 notify
-// （在渲染线程上调用，宿主只做 PostMessage），结果经 take 取走。
-// 运行时不可用（如 Wine 无 WinRT PDF 运行时）时请求逐个失败返回，
-// 书靠 mediasource 的结构解析照常打开。
+// Windows.Data.Pdf 渲染服务（C++/WinRT，仅主程序）。
+// 专用渲染线程（MTA）独占 PdfDocument，永不跨线程复用（跨线程复用会编组回已退出线程而死锁）；WinRT .get() 只在该线程。
+// 同步调用方带消息泵等待，异步请求排队、回调 notify、结果经 take 取走；运行时不可用时请求逐个失败。
 #include "pdfwinrt.h"
 
 #include <windows.h>
@@ -164,9 +146,7 @@ g_qCv.notify_one();
 return cookie;
 }
 
-// 在请求事件上等待；带消息泵：等待期间照常处理本线程消息，既防 STA
-// 投递型完成路径被堵，也让导出/打印进度框保持响应。无消息队列的线程
-// （MsgWait 返回 WAIT_FAILED）退化为纯等待。
+// 在请求事件上带消息泵等待（防 STA 投递被堵）；无消息队列时退化为纯等待。
 bool WaitSlotPumped(SyncSlot& slot) {
 for (;;) {
 DWORD r = MsgWaitForMultipleObjects(1, &slot.doneEvent, FALSE, INFINITE,
@@ -186,8 +166,7 @@ return slot.ok;
 }
 }
 
-// 同步钩子（PdfBook::ReadPage 用）：投递到渲染线程并等待结果。
-// 等待对象只有渲染线程，而渲染线程永不等待调用方——单向依赖，无死锁环。
+// 同步钩子：投递到渲染线程并等待；渲染线程永不等待调用方，无死锁环。
 bool RenderHook(const std::wstring& path, int pageIndex, double, double, int destWidth,
 std::vector<uint8_t>& out) {
 auto slot = std::make_shared<SyncSlot>();

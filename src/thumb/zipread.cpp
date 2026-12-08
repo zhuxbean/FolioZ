@@ -1,6 +1,4 @@
-// thumb 共享的包读取层实现（见 zipread.h）。
-// 封面段规则是 BookSource::AssembleBook / ClassifyPage 的同口径复刻，
-// 但不链主程序逻辑——DLL 只依赖 miniz + zipcrypto + datcodec。
+// thumb 共享的包读取层实现（见 zipread.h）。封面段规则与 BookSource 同口径复刻，但不链主程序逻辑——DLL 只依赖 miniz + zipcrypto + datcodec。
 #include "zipread.h"
 
 #include <algorithm>

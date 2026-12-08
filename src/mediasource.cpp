@@ -279,9 +279,7 @@ public:
     std::wstring path;
     double mediaW = 612.0, mediaH = 792.0;
 
-    // 渲染目标宽：150 DPI，钳制 [200, 4096]。ReadPage 与 ProbePageSize
-    // 共用此公式——探尺寸报出的像素尺寸必须与渲染产物逐像素一致，
-    // 否则位图落地时布局会跳。
+    // 渲染目标宽：150 DPI，钳制 [200, 4096]；ReadPage 与 ProbePageSize 必须共用此公式，否则布局会跳。
     int DestWidth() const {
         int destW = static_cast<int>(mediaW * 150.0 / 72.0 + 0.5);
         if (destW < 200) destW = 200;
@@ -299,8 +297,7 @@ public:
                              DestWidth(), out);
     }
 
-    // 布局探尺寸：按 MediaBox×150 DPI 推算，绝不触发渲染（417 页 PDF
-    // 打开时逐页探尺寸若走渲染，UI 线程会被拖死——见 P0 修复说明）。
+    // 探尺寸按 MediaBox×150 DPI 推算，绝不触发渲染（逐页渲染会拖死 UI）。
     bool ProbePageSize(size_t seqIndex, int& outW, int& outH) override {
         if (seqIndex >= pages.size()) return false;
         outW = DestWidth();
@@ -308,8 +305,7 @@ public:
         return outW > 0 && outH > 0;
     }
 
-    // 页图 DPI（状态栏读数用）：读数尺寸即 150 DPI 渲染产物，DPI 与之
-    // 一致；不是原书扫描 DPI，探尺寸与渲染共用 DestWidth 公式是前提。
+    // 页图 DPI 即 150 渲染 DPI（非原书扫描 DPI）。
     bool ProbePageDpi(size_t seqIndex, double& outX, double& outY) override {
         if (seqIndex >= pages.size()) return false;
         outX = outY = 150.0;

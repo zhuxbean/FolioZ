@@ -1,9 +1,6 @@
 #pragma once
-// Windows 系统 OCR 服务（Windows.Media.Ocr，C++/WinRT，仅主程序链接）。
-// 架构与 pdfwinrt 完全同构：进程级专用 MTA 服务线程独占引擎对象，所有
-// WinRT .get() 只出现在该线程上；调用方经同步槽等待（等待带消息泵，
-// 单向依赖、无死锁环）。运行时不可用（如 Wine 无 WinRT OCR 运行时）时
-// 探测返回 false、识别逐个快速失败——UI 据此明示「系统 OCR 不可用」。
+// Windows 系统 OCR 服务（Windows.Media.Ocr，仅主程序）：专用 MTA 线程独占引擎，WinRT .get() 只在该线程，调用方带消息泵等待。
+// 运行时不可用时探测返回 false、识别快速失败。
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -20,9 +17,7 @@ struct WinOcrProbe {
 
 // 探测系统 OCR（结果进程内缓存；首调在服务线程上真实创建引擎验证）。
 bool ProbeWinOcr(WinOcrProbe& out);
-// 识别一页（img 为 OCR 输入图）。成功时 out.lines 已按引擎原始顺序填好
-// （阅读序/段落合并由调用方用 ocr.cpp 纯逻辑统一处理），out.vertical 已
-// 按几何判定。失败时 err 给出可读原因。
+// 识别一页；out.lines 为引擎原始顺序（阅读序/段落合并由调用方处理），out.vertical 已判定。
 bool WinOcrRecognize(const PixImage& img, OcrPageResult& out, std::wstring& err);
 
 // IOcrEngine 适配（主程序经引擎抽象统一调用；内部走上面的探测/识别）。

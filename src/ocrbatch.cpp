@@ -281,8 +281,7 @@ struct JsonParser {
 } // namespace
 
 void EnsureDir(const std::wstring& path) {
-    // 逐级建目录（已存在则该级失败，无碍）。定义在匿名命名空间之外：
-    // main.cpp 的整本 OCR 开始校验也要用（ocrbatch.h 有声明）。
+    // 逐级建目录；定义在匿名命名空间之外供 main.cpp 共用。
     std::wstring cur;
     for (size_t i = 0; i < path.size(); ++i) {
         cur += path[i];
@@ -434,9 +433,7 @@ bool ParseBatchPageJson(const std::string& utf8, OcrBatchPage& out) {
         }
         return false;
     }
-    // blocks 按行上记录的 blockId 分组重建（序列化时逐行带 b 字段，
-    // 段落信息无损往返）；无 b 信息时 blocks 留空（BuildPlainText 退化
-    // 为逐行相接）。
+    // blocks 按行 blockId 重建（逐行带 b 字段）；无 b 时留空。
     out.res.blocks.clear();
     for (size_t i = 0; i < out.res.lines.size(); ++i) {
         OcrLine& ln = out.res.lines[i];
@@ -554,7 +551,7 @@ bool LoadOcrCachedPage(const std::wstring& dir, int dispPage, OcrBatchPage& out)
     return ParseBatchPageJson(s, out);
 }
 
-// ---------- 内容指纹与断点认账（v1.6.4 C3） ----------
+// ---------- 内容指纹与断点认账 ----------
 namespace {
 struct FnvMix {
     uint64_t h = 1469598103934665603ull;
@@ -630,7 +627,7 @@ bool OcrCacheMetaMatches(const OcrCacheMeta& stored, const OcrCacheMeta& want) {
            stored.pageCount == want.pageCount && stored.fingerprint == want.fingerprint;
 }
 
-// ---------- 整本 OCR 汇总行文案（v1.6.4 A2：失败如实呈现） ----------
+// ---------- 整本 OCR 汇总行文案 ----------
 std::wstring BuildOcrRunSummary(bool cancel, int doneCount, int fresh, int skipped,
                                 int failedPages, const std::wstring& lastErr,
                                 const std::vector<std::wstring>& made,
@@ -799,7 +796,7 @@ bool SplitTrailingPage(const std::wstring& raw, std::wstring& title, int& page) 
     return true;
 }
 
-// 编号前缀的层级（0 = 无编号）。规则见 ocrbatch.h 第 4 条。
+// 编号前缀的层级（0 = 无编号），规则见 ocrbatch.h。
 int NumberingDepth(const std::wstring& t) {
     if (t.size() >= 3 && t[0] == L'第') {
         size_t j = 1;
@@ -956,7 +953,7 @@ TocParseOut ParseTocFromOcr(const OcrPageResult& res) {
         te.title = e.title;
         te.depth = depth;
         te.page = e.page;
-        te.field5 = 5; // PageType 存储值：真实书恒 6 -> 存值 5，与页码无关（v1.6.4 修 A1）
+        te.field5 = 5; // PageType 存储值（原始值 6 -> 存值 5），与页码无关
         out.entries.push_back(std::move(te));
         ++pagedCount;
         if (res.imgW > 0) {

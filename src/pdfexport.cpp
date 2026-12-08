@@ -376,12 +376,8 @@ bool ExportPdf(Book& book, const std::wstring& outPath, const PdfExportOptions& 
     {
         int prevDepth = 0;
         std::vector<int> stack; // stack[d-1] = 深度 d 最近节点下标
-        // 前置段大纲（v1.6.6 目录树前置条目的 PDF 书签版）：有 dat 时按
-        // PlanFrontTocItems 合成封面/书名/版权/前言/目录，排在 dat 节点之前，
-        // 目标页为该段第一页，落在导出范围外时跳过。去重复用 PlanFrontTocItems，
-        // 但 topTitles 只计入有有效目标（会进大纲）的 dat 顶层条目——dat 里
-        // page=0 的前置条目目标为 -1、本身不进大纲，若计入会压住合成，导致
-        // “dat 已有五条”的包导出的大纲里五条一条都没有。
+        // 前置段大纲：按 PlanFrontTocItems 合成，排在 dat 节点前，目标为该段第一页，范围外跳过。
+        // topTitles 只计有有效目标的 dat 顶层条目，否则 page=0 的前置条目会压住合成。
         if (book.hasContentsDat) {
             std::set<std::wstring> topTitles;
             for (size_t i = 0; i < book.toc.size(); ++i)

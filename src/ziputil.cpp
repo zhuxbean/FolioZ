@@ -296,7 +296,7 @@ bool WritePackageFile(const std::vector<MemberItem>& members,
 bool RotateIntoPlace(const std::wstring& tmpPath, const std::wstring& targetPath,
                      std::wstring& err, bool makeBackup) {
     if (!makeBackup) {
-        // 不备份：新包以替换方式直接换上原路径；失败时原包保持不动。
+        // 不备份：直接替换原路径，失败时原包不动。
         if (!MoveFileExW(tmpPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             err = L"无法把新包换上原路径：" + targetPath;
             return false;

@@ -1,8 +1,7 @@
 #pragma once
 // 资源管理器集成（缩略图 + 悬停书目信息）共用的 CLSID 与注册键。
-// 两个处理程序各一个 CLSID（2026-12-06 新生成，与任何已注册处理程序无冲突）。
-// 改动此处即改动 DLL 注册与主程序开关的判定依据，三处（thumb.cpp /
-// thumbreg.cpp / thumbtest.cpp）都以这里为准，不要在别处硬编码。
+// 两个处理程序各一个 CLSID。改动此处即改动 DLL 注册与主程序开关的判定依据，
+// 三处（thumb.cpp / thumbreg.cpp / thumbtest.cpp）都以这里为准，不要在别处硬编码。
 #include <windows.h>
 
 // 缩略图处理程序（IThumbnailProvider）：.uvz → 封面。

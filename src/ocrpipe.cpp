@@ -181,8 +181,7 @@ DetPlan CalcDetPlan(int inW, int inH) {
     plan.inH = inH;
     int w = inW, h = inH;
     double ratioW = 1.0, ratioH = 1.0;
-    // preprocess(): 先 reduce_max_side(2000)，再 increase_min_side(30)，
-    // ratio 后步覆盖前步（上游原样语义，含双步同发的角落口径）。
+    // preprocess：先 reduce_max_side(2000) 再 increase_min_side(30)，后步覆盖前步（上游语义）。
     if (std::max(w, h) > 2000) {
         double ratio = 2000.0 / std::max(w, h);
         int rw = Round32HalfEven(static_cast<int>(w * ratio));
@@ -305,9 +304,7 @@ std::vector<Quad> DbPostProcess(const std::vector<float>& prob, int detW, int de
             mask[static_cast<size_t>(y) * detW + x] = on ? 1 : 0;
         }
     }
-    // 连通域标记（8 连通，与 findContours 的前景口径一致）。与上游的
-    // 差异：RETR_LIST 还会给出孔洞内轮廓，本实现按连通域取外轮廓——
-    // 文本 shrink 团块基本为实心，影响可忽略（报告中注明）。
+    // 连通域标记（8 连通）；取外轮廓、不取孔洞内轮廓（团块基本实心，影响可忽略）。
     std::vector<int> label(N, -1);
     int candidates = 0;
     std::vector<int> stack;
@@ -425,8 +422,7 @@ PixImage WarpQuadCrop(const PixImage& padded, const Quad& q) {
     int cropW = static_cast<int>(std::max(dist(src[0], src[1]), dist(src[2], src[3])));
     int cropH = static_cast<int>(std::max(dist(src[0], src[3]), dist(src[1], src[2])));
     if (cropW < 1 || cropH < 1) return empty;
-    // 单应矩阵 src->dst（dst 角点 (0,0)(W,0)(W,H)(0,H)，cv2 口径），
-    // 解 8 元线性方程组（高斯消元），再求逆做 dst->src 采样。
+    // 单应矩阵 src->dst（cv2 口径），高斯消元求解，再求逆做 dst->src 采样。
     double A[8][9] = {};
     const double dx[4] = {0, static_cast<double>(cropW), static_cast<double>(cropW), 0};
     const double dy[4] = {0, 0, static_cast<double>(cropH), static_cast<double>(cropH)};
@@ -496,8 +492,7 @@ PixImage Rotate180(const PixImage& img) {
 }
 
 namespace {
-// cls/rec 共用：图按高 H 缩放（宽 ceil(H*w/h) 并钳制），BGR CHW
-// 归一化后右补 0 到 tensorW。
+// cls/rec 共用：按高 H 缩放，BGR CHW 归一化后右补 0 到 tensorW。
 std::vector<float> BuildNormTensor(const PixImage& crop, int H, int tensorW,
                                    int& resizedWOut) {
     double ratio = crop.h > 0 ? static_cast<double>(crop.w) / crop.h : 1.0;

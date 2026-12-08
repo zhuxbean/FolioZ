@@ -1,7 +1,5 @@
 #pragma once
-// BookSource：统一「书」抽象。本块实现两种来源：UVZ/ZIP 包、PDG 散页文件夹。
-// 页序列按《dat 格式规格》第 5 节 8 段规则构建；目录页码 -> 页图映射按规格第 6 节
-// 实测定案：页码 N = 正文段 %06d 号为 N 的那一页（不叠加前置段）。
+// BookSource：统一「书」抽象（UVZ/ZIP 包、PDG 散页文件夹）；页码 N 指正文段 %06d 为 N 的页，不叠加前置段。
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -31,26 +29,20 @@ public:
 
     virtual bool ReadPage(size_t seqIndex, std::vector<uint8_t>& out) = 0;
 
-    // 无需解码即可确定的页像素尺寸（PDF 按 MediaBox×渲染 DPI 推算）：
-    // 返回 true 时布局探尺寸直接采用，绝不触发 ReadPage 渲染整页。
+    // 无需解码的页尺寸（PDF 按 MediaBox×渲染 DPI 推算）；返回 true 时不触发 ReadPage 渲染。
     virtual bool ProbePageSize(size_t /*seqIndex*/, int& /*outW*/, int& /*outH*/) {
         return false;
     }
 
-    // 页图 DPI（状态栏读数用）：PDF 按 150 渲染 DPI；图像页由文件元数据定，
-    // 基类不提供时由 WIC 探查。返回 true 时 outX/outY 为横/纵 DPI。
+    // 页图 DPI：PDF 为 150 渲染 DPI，图像页由文件元数据定；基类不提供时由 WIC 探查。
     virtual bool ProbePageDpi(size_t /*seqIndex*/, double& /*outX*/, double& /*outY*/) {
         return false;
     }
 
-    // 本来源的页像素走异步渲染通道（视图先占位、完成回调后贴图）：
-    // 返回 true 时视图层不调用同步 ReadPage 取图（导出/打印等非交互
-    // 路径仍走同步 ReadPage）。
+    // 页像素走异步渲染时，视图不走同步 ReadPage（导出/打印仍走同步）。
     virtual bool AsyncRenderBacked() { return false; }
 
-    // 提交一页的异步渲染；完成时（任意线程）回调 notify(cookie)，
-    // 结果经宿主的 take 通道取走（见 mediasource.h 的 PdfAsyncTake）。
-    // 返回 0 = 通道不可用。
+    // 提交异步渲染，完成回调 notify(cookie)，结果经 PdfAsyncTake 取走；返回 0 = 不可用。
     virtual uint64_t RequestPageAsync(size_t /*seqIndex*/,
                                       void (* /*notify*/)(uint64_t)) {
         return 0;
@@ -65,14 +57,10 @@ public:
     }
 };
 
-// 打开一本书：path 为目录 -> 散页文件夹；为文件 -> 按扩展名分发
-// （UVZ/ZIP 包、TIFF、PDF、DjVu，其余按 ZIP 试开）。
-// 失败返回 nullptr，err 填用户可读的中文说明（不崩）。
+// 打开一本书：目录 -> 散页文件夹，文件按扩展名分发；失败返回 nullptr 并填 err。
 std::unique_ptr<Book> OpenBook(const std::wstring& path, std::wstring& err);
 
-// 带密码候选的打开（ZipCrypto 加密包）：依次用 passwords 试解探针条目，
-// 命中即开。全部落空时 passwordRequired=true（passwordFailed 表示试过
-// 候选但都不对），err 给出明确说明。密码为窄字节串（本地代码页口径）。
+// ZipCrypto 加密包：依次试 passwords；全落空置 passwordRequired/passwordFailed，密码为窄字节串（本地代码页）。
 struct OpenBookOptions {
     std::vector<std::string> passwords;
     bool passwordRequired = false;

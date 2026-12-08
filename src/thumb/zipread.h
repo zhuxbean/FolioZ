@@ -1,15 +1,9 @@
 #pragma once
 // thumb 共享的包读取层：随机读中央目录 + 单条目抽取（miniz 解压/ZipCrypto），
-// 按《dat 格式规格》第 5 节 8 段规则挑封面、按基名找 BookInfo.dat，
-// ZipCrypto 加密条目用密码表（uvzreader.ini [Passwords]，与主程序同口径）试解。
-// 只读、不写盘、不联网、不弹界面；任何损坏都返回 false，绝不抛异常。
-// v3.1.1：不再整包读入——大包（>512 MB）以前因整包上限直接放弃、只显示
-// 通用图标；现只读 EOCD + 中央目录（KB 级）再抽取所需单条目。
-// 旧整包读入（ReadStreamFully/ReadFileFully + ListZipMembers/
-// ExtractMemberBytes）只保留作回退：流不可 Seek、或随机读失败时用，
-// 仍受 512 MB 上限约束。本层不依赖 BookSource（DLL 不链主程序逻辑），
-// 封面段规则是 BookSource::AssembleBook / ClassifyPage 的同口径复刻
-//（见 zipread.cpp）。
+// 按《dat 格式规格》第 5 节 8 段规则挑封面、按基名找 BookInfo.dat；加密条目用密码表试解。
+// 只读、不写盘、不联网、不弹界面；损坏返回 false，绝不抛异常。
+// 主路径只读 EOCD + 中央目录再抽单条目（大包不整包加载）；整包读入仅作回退（流不可 Seek 或随机读失败，512 MB 上限）。
+// 不依赖 BookSource（DLL 不链主程序逻辑）；封面段规则与 BookSource::AssembleBook / ClassifyPage 同口径复刻。
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -78,9 +72,7 @@ private:
 // 只读目录区（KB 级），不读条目数据。
 bool OpenZipPackage(ZipByteSource* src, std::vector<ZipMemberInfo>& members);
 
-// 按成员取条目字节（只读该条目局部头 + 压缩数据）：未加密直接解压；
-// 加密条目用 passwords 依次试解，CRC 定案（与 zipcrypto.cpp
-// ExtractZipEntry 同口径）；AES 加密条目返回 false。
+// 按成员取条目字节（只读局部头 + 压缩数据）：未加密直接解压；加密条目用 passwords 依次试解、CRC 定案；AES 返回 false。
 // 单条目解压上限 kThumbMaxEntryBytes；压缩数据异常大时也拒绝。
 bool ExtractMemberFromSource(ZipByteSource* src, const ZipMemberInfo& member,
                              const std::vector<std::string>& passwords,
@@ -120,8 +112,6 @@ bool PickCoverMember(const std::vector<ZipMemberInfo>& members, ZipMemberInfo& o
 // BookInfo.dat 成员查找（基名不分大小写 == "bookinfo.dat"）。
 bool FindBookInfoMember(const std::vector<ZipMemberInfo>& members, ZipMemberInfo& out);
 
-// 供测试用的页名分类：与 BookSource::ClassifyPage 同口径
-//（6 字符词干：cov/bok/leg/fow/att/bac + 3 位序号；'!' + 5 位序号为目录段；
-// 6 位全数字为正文；其余非法；须带扩展名，词干大小写不敏感）。
+// 供测试用的页名分类：与 BookSource::ClassifyPage 同口径（词干 cov/bok/leg/fow/att/bac + 3 位序号；'!'+5 位序号为目录段；6 位全数字为正文；须带扩展名，词干大小写不敏感）。
 // seg 取值 0..7（cov/bok/leg/fow/!/正文/att/bac）。
 bool ClassifyThumbPageName(const std::string& baseName, int& seg, int& num);

@@ -1,7 +1,4 @@
-// 悬停书目信息实现（见 infotip.h）。
-// 字段来自《dat 格式规格》§3.2 的 16 个键，只取悬停提示最有用的 6 个，
-// 顺序固定（书名 → 作者 → 出版社 → 出版日期 → SS 号 → 页数）；
-// 字段缺失跳过该行，绝不编造。
+// 悬停书目信息实现（见 infotip.h）。取《dat 格式规格》§3.2 的 6 个键，顺序固定（书名→作者→出版社→出版日期→SS 号→页数）；缺失跳过，绝不编造。
 #include "infotip.h"
 
 #include <vector>
@@ -27,8 +24,7 @@ HRESULT BuildUvInfoTip(const std::wstring& filePath, std::wstring& outTip) {
     outTip.clear();
     if (filePath.empty()) return E_INVALIDARG;
 
-    // 首选随机读（只读中央目录 + BookInfo.dat 条目，大包也不整包加载）；
-    // 随机读失败时，回退整包读入（512 MB 上限）。
+    // 首选随机读；失败时回退整包读入（512 MB 上限）。
     std::vector<uint8_t> infoBytes;
     bool got = false;
     {

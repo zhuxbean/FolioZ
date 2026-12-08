@@ -1,8 +1,5 @@
 #pragma once
-// PdfExport：整本/区间转 PDF（图片版），手写 PDF 写出，无第三方库。
-// 页尺寸 = 图像像素 ÷ DPI × 72（DPI 取图像内嵌值，无则 300）；
-// JPEG 页图直接嵌入原流不重编码；非 JPEG 页经注入的转码回调转 JPEG 质量 90；
-// 书签由 BookContents.dat 层级生成、页码按页序列对齐；标题/作者取 BookInfo。
+// PdfExport：整本/区间转图片版 PDF，手写写出；页尺寸 = 像素÷DPI×72（无 DPI 取 300），JPEG 直嵌不重编码，非 JPEG 经回调转码。
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -40,7 +37,7 @@ struct PdfExportOptions {
 bool ExportPdf(Book& book, const std::wstring& outPath, const PdfExportOptions& opt,
                std::wstring& err);
 
-// ---- 二期：由调用方逐页备好图像的导出（处理管线输出走此路） ----
+// ---- 由调用方逐页备好图像的导出 ----
 struct PdfPageImage {
     std::vector<uint8_t> jpeg; // 必须是 JPEG 流（管线输出由 GUI 侧 WIC 编码）
     PdfImageInfo info;         // width/height/dpi/components 必备

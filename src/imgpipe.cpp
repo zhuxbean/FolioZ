@@ -1,5 +1,4 @@
-// ImgPipe 实现：见 imgpipe.h 的架构说明。算法均为整数/滑动窗口友好的实现，
-// 不依赖第三方库；大图路径（导出全分辨率）避免整图积分图等高内存结构。
+// ImgPipe 实现：见 imgpipe.h。算法不依赖第三方库；大图路径避免整图积分图等高内存结构。
 #include "imgpipe.h"
 
 #include <algorithm>
@@ -135,9 +134,7 @@ void LocalMinMax(const std::vector<float>& src, std::vector<float>& mn, std::vec
     }
 }
 
-// 自引导滤波基础层：base = mean_a·I + mean_b（a = var/(var+eps)）。
-// 平坦区 var≈0 → a≈0、base≈局部均值（细节全量分离）；边缘区 var≫eps →
-// a≈1、base≈I（细节≈0），这正是它压光晕的机理。
+// 自引导滤波基础层：base = mean_a·I + mean_b（a = var/(var+eps)）；平坦区细节全量分离，边缘区细节≈0（压光晕机理）。
 void GuidedBase(const std::vector<float>& I, std::vector<float>& base, int w, int h, int r,
                 double eps) {
     size_t n = static_cast<size_t>(w) * h;
@@ -221,8 +218,7 @@ std::string PipeParams::Signature() const {
                   binarize ? 1 : 0, binWindow, binOffset, brightness, contrast,
                   gamma100, split ? 1 : 0, splitOffset, forceAlpha ? 1 : 0);
     std::string s = buf;
-    // v5 追加键（规范形：恒等/缺省一律省略，保证同参数同签名）：
-    // 二值化 OpenCV 法：bm!=0 时输出 bm/bb/bc 三键。
+    // v5 追加键（规范形：恒等/缺省一律省略，保证同参数同签名）：bm!=0 时输出 bm/bb/bc。
     if (binMethod != 0) {
         char t[64];
         std::snprintf(t, sizeof(t), ";bm=%d;bb=%d;bc=%d", binMethod, binBlock, binC);
@@ -252,10 +248,7 @@ std::string PipeParams::Signature() const {
 }
 
 bool PipeParams::Parse(const std::string& s, PipeParams& out) {
-    // v1 = 旧串（无 CLAHE/去网纹键，缺省关）；v2 = 无墨色加深键（缺省关，
-    // 旧书行为不变）；v3 = 无曲面展平键（缺省关，旧书行为不变）；
-    // v4 = 无二值化方法/色调级键（缺省：现有方法＋色调恒等，旧书行为
-    // 不变）；v5 = 现行串。未知键忽略，向前兼容。
+    // 串版本：v1..v4 缺新键时新项缺省关（旧书行为不变），v5 为现行串；未知键忽略，向前兼容。
     if (s.rfind("v1", 0) != 0 && s.rfind("v2", 0) != 0 && s.rfind("v3", 0) != 0 &&
         s.rfind("v4", 0) != 0 && s.rfind("v5", 0) != 0)
         return false;
@@ -358,8 +351,7 @@ PipeParams PipePresetPhoto() {
     p.usmAmount = 56;
     p.usmRadius = 2;
     p.contrast = 5;
-    // 拍照书正文多为相机糊化后的灰字：墨色加深补墨芯密度（强度中档，
-    // 拍照页另有照度平场打底，避免双重过冲）。
+    // 拍照书正文多为灰字：墨色加深补墨芯密度（中档）；另有照度平场打底，避免双重过冲。
     p.ink = true;
     p.inkStrength = 68;
     return p;
@@ -375,14 +367,10 @@ PipeParams PipePresetPrint() {
     p.sharpen = true;
     p.usmAmount = 60;
     p.usmRadius = 2;
-    // 影印书多为影印发灰件：缺省开 CLAHE 局部对比（clip 2.0，与照度修正分工：
-    // 照度管大尺度光照面，CLAHE 补笔画级局部对比）。拍照书有照度修正且
-    // 纸面噪声大，不缺省开；文字书走二值化，CLAHE 自动跳过，均保持关。
+    // 影印书缺省开 CLAHE（clip 2.0）：照度管大尺度光照，CLAHE 补笔画级局部对比。
     p.clahe = true;
     p.claheClip10 = 20;
-    // 影印书正文发灰是主诉（基准实测墨芯 71 vs 原本 36）：墨色加深为主
-    // 力把它拉向 ~35–40，与 CLAHE 分工（CLAHE 管局部对比、墨色管绝对
-    // 墨芯电平与透印压制）。
+    // 影印书正文发灰：墨色加深为主力（拉向 ~35–40），CLAHE 管局部对比、墨色管墨芯电平与透印。
     p.ink = true;
     p.inkStrength = 60;
     return p;
@@ -520,8 +508,7 @@ PixImage SplitHalf(const PixImage& img, int spineX, bool left) {
 
 double DetectSkewDeg(const std::vector<uint8_t>& gray, int w, int h) {
     if (w <= 0 || h <= 0 || gray.size() != static_cast<size_t>(w) * h) return 0.0;
-    // 纯黑白图上 Otsu 会退化为 0（两峰间任意阈值等价、取到首个最大值），必须钳制，
-    // 否则掩膜判据失效（去噪同理，三处共用此口径）。
+    // 纯黑白图上 Otsu 会退化为 0，必须钳制，否则掩膜判据失效（三处共用此口径）。
     int thr = ClampI(OtsuThreshold(gray), 40, 240);
     // 收集暗像素（抽稀到 ~30 万以内）。
     std::vector<int> xs, ys;
@@ -552,10 +539,7 @@ double DetectSkewDeg(const std::vector<uint8_t>& gray, int w, int h) {
         for (int c : hist) s += static_cast<double>(c) * c;
         return s;
     };
-    // 粗 -> 细两级搜索（Judy 2026-12-04 精度口径）：粗扫 0.25° 定位峰值区间，
-    // 细扫在峰值 ±0.3° 内以 0.05° 步进，最后对峰值三点做抛物线插值取亚步进
-    // 估计。验收精度 ≤0.1°（含 0.7° 小倾角夹具）。全程在缩小分析图上做，
-    // 评分一次 O(暗像素数)，总计约 54 次评分，耗时在十毫秒量级（见测试回报）。
+    // 粗 -> 细两级搜索：粗扫 0.25° 定位，细扫 ±0.3° 内 0.05° 步进，峰值三点抛物线插值；精度 ≤0.1°。
     double bestDeg = 0, bestScore = -1;
     for (double a = -5.0; a <= 5.001; a += 0.25) {
         double s = score(a);
@@ -607,8 +591,7 @@ int DetectSpineX(const std::vector<uint8_t>& gray, int w, int h) {
     float bestV = 1e30f;
     for (int x = x0; x <= x1; ++x)
         if (sm[static_cast<size_t>(x)] < bestV) bestV = sm[static_cast<size_t>(x)];
-    // 最小值常是一段平台（阴影带宽 > 平滑窗时），取近最低平台的质心为中缝，
-    // 否则会偏到平台左缘（实测 25px 带偏 13px）。
+    // 最小值常是一段平台，取近最低平台的质心为中缝，否则会偏到平台左缘。
     double sumX = 0;
     int cntX = 0;
     for (int x = x0; x <= x1; ++x)
@@ -641,13 +624,7 @@ bool DetectContentBox(const std::vector<uint8_t>& gray, int w, int h, int& x, in
 bool DetectContentBoxR(const std::vector<uint8_t>& gray, int w, int h, int& x, int& y, int& cw,
                        int& ch, int* rx, int* ry, int* rw, int* rh) {
     if (w <= 0 || h <= 0 || gray.size() != static_cast<size_t>(w) * h) return false;
-    // 1) 剥边框带：从四边向内走，整行/整列满足任一判据即视为边框/阴影
-    //    带（v1.3.0 由单一硬黑判据扩为三档，覆盖拍照页的软阴影边）：
-    //    硬黑：≥92% 像素 <60（扫描黑边、封面黑带）；
-    //    软带：行均值 <120 且 10 分位 <100（桌面灰影、渐变阴影边）；
-    //    纸面肩：全图纸面（90 分位）≥230 时，该行 90 分位 < 纸面−28
-    //    （落在页面边缘的阴影肩；均匀灰纸整页纸面 <230 时此档不启用，
-    //    不会误剥灰纸页）。上限每边 1/3（拍照黑带可宽于扫描黑边）。
+    // 1) 剥边框带：从四边向内，整行/列满足任一判据即边框/阴影带：硬黑（≥92% 像素 <60）；软带（行均值 <120 且 10 分位 <100）；纸面肩（全图纸面 ≥230 时该行 90 分位 < 纸面−28）。上限每边 1/3。
     int paperAll = 255;
     {
         long hist[256] = {0};
@@ -722,9 +699,7 @@ bool DetectContentBoxR(const std::vector<uint8_t>& gray, int w, int h, int& x, i
         }
     }
     if (cnt == 0) return false;
-    // 3) 抗噪收边（v1.3.0）：框边缘行/列的暗像素密度 <0.2% 时向内收
-    // （孤立噪点/压缩伪影会把框拉到图边）；页码、页眉、图注、表格线
-    // 等真实内容的行列密度远高于 0.2%，不会被收掉。
+    // 3) 抗噪收边：框边缘行/列暗像素密度 <0.2% 时向内收（孤立噪点会把框拉到图边；真实内容密度远高于此）。
     auto colDarkN = [&](int xx, int y0, int y1) {
         int n = 0;
         for (int yy = y0; yy <= y1; ++yy)
@@ -772,8 +747,7 @@ PageAnalysis AnalyzePage(const PixImage& img) {
         a.pageH = rh;
     }
     a.spineX = DetectSpineX(gray, img.w, img.h);
-    // 曲面展平位移场（v1.4.0 实验）：仅在内容框内估计；无内容框或无
-    // 可靠文字行时 hasDewarp 保持 false（展平自动跳过）。
+    // 曲面展平位移场：仅在内容框内估计；无可靠文字行时 hasDewarp 保持 false。
     if (a.hasCrop) {
         std::vector<float> grid;
         int gw = 0, gh = 0;
@@ -789,19 +763,9 @@ PageAnalysis AnalyzePage(const PixImage& img) {
     return a;
 }
 
-// ---------- 曲面展平（v1.4.0 实验） ----------
-// 路线（经典、可解释；离线原型逐页验证后移植，实验报告见
-// hidden_files/smoke-dewarp/README.md）：内容框内连通域字形串行成
-// 文字行 → 每行取字形底边点阵 → 鲁棒三次多项式拟合基线曲线、鲁棒
-// 直线拟合作目标，差值即该行的曲率位移；再叠加宽窗平滑残差的二级
-// 修正（捕捉多项式跟不上的近脊急弯，平页不启用以免追字形抖动）；
-// 行间纵向插值成 64×85 全页位移场。度量与场同源（逐行 LF-RMS =
-// 字形加权 (曲线−直线) 残差）。原型实测：合成弯曲页消除 84–94%；
-// 真实双页展开（Zucker 公开样图）4 个半页 93/61/72/31%（合计 66%）；
-// Judy 的 6 张拍照页本身近乎平整（弯曲信号低于字形抖动地板），场幅
-// ≤2 分析像素——无可展平对象时场近乎为零，不伤原图。已知局限：纯
-// 纵向场治不了透视缩短（最难的半页残差主要来自于此）；稀疏多栏、
-// 表格页无可靠文字行 → 自动跳过。
+// ---------- 曲面展平 ----------
+// 内容框内字形串行成文字行，基线曲率（鲁棒三次拟合减直线拟合）即位移，再叠宽窗平滑残差二级修正；行间插值成 64×85 全页位移场。
+// 无可靠文字行（平页/表格页等）自动跳过；仅纵向场，治不了透视缩短。
 namespace {
 
 double DwMedian(std::vector<double> v) {
@@ -811,8 +775,7 @@ double DwMedian(std::vector<double> v) {
     return (n % 2) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
-// 加权最小二乘多项式拟合（自变量归一化 u∈[-1,1] 保条件数），
-// 系数升幂序；xmid/xhalf 带出归一化参数供求值。
+// 加权最小二乘多项式拟合（自变量归一化 u∈[-1,1] 保条件数），系数升幂序。
 bool DwWlsPoly(const std::vector<double>& xs, const std::vector<double>& ys,
                const std::vector<double>& ws, int deg, std::vector<double>& coef, double& xmid,
                double& xhalf) {
@@ -866,8 +829,7 @@ double DwEvalPoly(const std::vector<double>& coef, double x, double xmid, double
     return v;
 }
 
-// 鲁棒拟合：IRLS 3 轮（权重 1/(1+(r/2.5σ)²)，σ 由残差 MAD 估计、
-// 下限 0.30px，压字形底边抖动与离群字形对曲线的影响）。
+// 鲁棒拟合：IRLS 3 轮（σ 由残差 MAD 估计、下限 0.30px），压字形抖动与离群点。
 bool DwRobustPoly(const std::vector<double>& xs, const std::vector<double>& ys, int deg,
                   std::vector<double>& coef, double& xmid, double& xhalf) {
     if (xs.size() < static_cast<size_t>(deg) + 2) return false;
@@ -916,9 +878,7 @@ std::vector<double> DwMedFilt(const std::vector<double>& v, int k) {
     return out;
 }
 
-// 滑动均值（半宽 k，边缘复制）。注意不能用零填充：基线平滑作用于
-// 绝对 y 坐标（~千像素量级），零填充会把行两端样本拉向 0、伪造出
-// 数百像素的假弯曲；残差平滑虽近零中心，统一用边缘复制口径。
+// 滑动均值（半宽 k，边缘复制）。不能用零填充：会把行两端样本拉向 0、伪造假弯曲。
 std::vector<double> DwMeanFilt(const std::vector<double>& v, int k) {
     int n = static_cast<int>(v.size()), win = 2 * k + 1;
     std::vector<double> out(v.size(), 0.0);
@@ -1014,8 +974,7 @@ bool DetectDewarpField(const std::vector<uint8_t>& gray, int w, int h, int bx, i
             gl.push_back({bx + 0.5 * (c.x0 + c.x1), static_cast<double>(by + c.y1), cch});
     }
     if (gl.size() < 10) return false;
-    // 3) 串行（并查集）：按 cx 排序，近邻（横距 ≤3.2hg、基线差
-    // ≤0.55hg、中心差 ≤0.8hg）合并为同一文字行。
+    // 3) 串行（并查集）：按 cx 排序，近邻（横距 ≤3.2hg、基线差 ≤0.55hg、中心差 ≤0.8hg）合并为同一行。
     std::sort(gl.begin(), gl.end(),
               [](const Glyph& a, const Glyph& b) { return a.cx < b.cx; });
     int n = static_cast<int>(gl.size());
@@ -1048,8 +1007,7 @@ bool DetectDewarpField(const std::vector<uint8_t>& gray, int w, int h, int bx, i
     }
     std::map<int, std::vector<int>> groups;
     for (int i = 0; i < n; ++i) groups[find(i)].push_back(i);
-    // 4) 逐行：模态高过滤（剔除降部/高大杂件）→ 平滑基线直线门 →
-    // 鲁棒拟合（曲线−直线）→ 33 点位移剖面（必要时叠二级残差修正）。
+    // 4) 逐行：模态高过滤 → 平滑基线直线门 → 鲁棒拟合（曲线−直线）→ 33 点位移剖面。
     struct DwLine {
         double yc;
         std::vector<double> dxq, dyq;
@@ -1105,9 +1063,7 @@ bool DetectDewarpField(const std::vector<uint8_t>& gray, int w, int h, int bx, i
                 DwEvalPoly(c3, x, m3, h3) - DwEvalPoly(cl, x, ml, hl);
             amp = std::max(amp, std::fabs(dyq[static_cast<size_t>(q)]));
         }
-        // 二级残差修正：宽窗平滑的（平滑基线 − 多项式曲线）残差捕捉
-        // 近脊急弯等高阶形状；仅当多项式幅值或残差幅值任一 ≥2.5px
-        // 时叠加——平页上残差只是字形抖动，不启用免得越展越弯。
+        // 二级残差修正仅在幅值 ≥2.5px 时叠加：平页残差只是字形抖动，启用会越展越弯。
         std::vector<double> resid(xs.size());
         for (size_t i = 0; i < xs.size(); ++i)
             resid[i] = sm[i] - DwEvalPoly(c3, xs[i], m3, h3);
@@ -1130,8 +1086,7 @@ bool DetectDewarpField(const std::vector<uint8_t>& gray, int w, int h, int bx, i
         yc /= static_cast<double>(xs.size());
         lines.push_back({yc, dxq, dyq, amp});
     }
-    // 5) 有效行（幅值 ≥0.5px）≥3 条才建场；行剖面在 64 个横向采样点
-    // 上求值并钳到 ±3% 页高，纵向按行中心插值成 64×85 网格。
+    // 5) 有效行 ≥3 条才建场；剖面钳到 ±3% 页高，纵向插值成 64×85 网格。
     std::vector<DwLine> act;
     for (const DwLine& L : lines)
         if (L.amp >= 0.5) act.push_back(L);
@@ -1218,13 +1173,7 @@ void DewarpImage(PixImage& img, const PageAnalysis& ana, int strengthPct) {
 void IllumCorrect(PixImage& img, int strengthPct) {
     if (img.Empty() || strengthPct <= 0) return;
     int s = ClampI(strengthPct, 0, 100);
-    // 背景面在缩小灰度上估计（网格节点 = 大窗 75 分位），双线性插值回
-    // 全图。v1.3.0 起节点由窗口均值改为 75 分位：均值会被窗口内的文字
-    // 密度拖低（密排页的背景面被系统性低估、增益不足），75 分位在墨
-    // 覆盖 ≤25% 时恰为纸面电平；取 75 而非 90 是因为平滑梯度（晕影/
-    // 中缝坡面）上高分位会把窗口亮侧误作本地纸面、低估增益——75 分位
-    // 的梯度偏差只有约半个窗口坡度差，可接受。真正暗的纸面照样登记
-    // 为暗、被增益抬起。
+    // 背景面在缩小灰度上估计（节点=大窗 75 分位：均值会被文字密度拖低，90 分位在梯度上偏差大），双线性插值回全图。
     PixImage small = DownscaleTo(img, 800);
     std::vector<uint8_t> sg;
     ToGray(small, sg);
@@ -1256,9 +1205,7 @@ void IllumCorrect(PixImage& img, int strengthPct) {
             grid[static_cast<size_t>(gy) * gw + gx] = static_cast<float>(winPct(cx, cy, winR));
         }
     }
-    // 目标电平取网格 90 分位（≈干净纸面电平），不用均值：均值会被文字/边框
-    // 拉低且旧实现上限钳 250，纯白页会被整体拉灰（冒烟实测中位 255→250）。
-    // 分位只定绝对电平，不改变相除去渐变的相对关系。
+    // 目标电平取网格 90 分位（≈干净纸面），不用均值：均值会被文字/边框拉低，纯白页会被整体拉灰。
     std::vector<float> sorted = grid;
     std::sort(sorted.begin(), sorted.end());
     double target = std::clamp(
@@ -1291,13 +1238,8 @@ void IllumCorrect(PixImage& img, int strengthPct) {
                       (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
         }
     }
-    // 中缝/边缘暗带专项（v1.3.0）：网格只有 16×16，中缝暗带常窄于一格、
-    // 被网格插值摊薄。补一维剖面通道：逐列/逐行取纸面电平（85 分位，
-    // 一列里纸面占多数时即为纸面）→ 大半径平滑 → 以全页剖面中位数为
-    // 纸面基准，暗带列/行获得 [1, 1.7] 的提亮增益（只提暗、不压亮），
-    // 与网格增益同口径按强度混合。剖面必须在网格校正之后按残差计算
-    // （对校正后的图重新取小图）：两通道都冲着绝对电平去会重复提亮
-    // 大梯度页的暗侧（实测回归）。
+    // 中缝/边缘暗带专项：网格 16×16 会摊薄窄暗带，补一维剖面通道（逐列/行 85 分位纸面电平，大半径平滑，暗带增益 [1, 1.7]，只提暗）。
+    // 剖面须在网格校正之后按残差计算，否则两通道重复提亮大梯度页暗侧。
     {
         small = DownscaleTo(img, 800);
         ToGray(small, sg);
@@ -1479,10 +1421,7 @@ void SharpenGuided(PixImage& img, int amountPct, int radius) {
     int rFine = ClampI(radius, 1, 6);
     int rMid = rFine * 3 + 2; // 中带半径（笔画尺度）：细带 2 -> 8
     const double eps = 300.0; // 引导滤波正则（亮度^2 量级）：纸面纹理方差远小于此，笔画边缘远大于
-    // 细带 = L - 引导基底（边缘保持，细节只在非边缘区分离，光晕源头掐断）；
-    // 中带 = 高斯拉普拉斯带通（blurFine - blurMid，真带通）——两个引导基底
-    // 之差不是带通（大半径基底在边缘处同样贴合原图，中带会与细带反号相抵，
-    // 实测 S 形边不陡），故按调研方：最细一层用引导基底，其余走金字塔。
+    // 细带 = L - 引导基底（边缘保持）；中带 = 高斯拉普拉斯带通（blurFine - blurMid）。两引导基底之差不是带通（中带会与细带反号相抵），故只最细层用引导基底。
     std::vector<float> baseFine;
     GuidedBase(L, baseFine, w, h, rFine, eps);
     std::vector<float> blurF, blurM, tmp;
@@ -1637,15 +1576,12 @@ void InkDeepen(PixImage& img, int strengthPct, const std::vector<uint8_t>* prote
         if (L <= inkLvl) {
             v = inkLvl > 0 ? tb * L / inkLvl : tb;  // 墨芯区等比压向目标黑点
         } else if (L < dk) {
-            // 软拐点：加深量由 (inkLvl−tb) 平滑衰减到 0——文字抗锯齿边缘
-            // 被同步压陡（边缘梯度提升的来源），淡印/铅笔（多在 dk 以
-            // 上）基本不动。
+            // 软拐点：加深量平滑衰减到 0（压陡文字抗锯齿边缘）；淡印/铅笔多在 dk 以上，基本不动。
             double wgt = 1.0 - smooth((L - inkLvl) / std::max(1.0, dk - inkLvl));
             v = L - (inkLvl - tb) * wgt;
         }
         if (L > ws) {
-            // 白点侧收紧：纸面推向 255，透印（纸面下 ~10–40 的浅灰影）
-            // 被同步推高、与纸面的差距缩小；ws 以下的中段不动。
+            // 白点侧收紧：纸面推向 255，透印浅灰影同步推高；ws 以下中段不动。
             double wgt = smooth((L - ws) / std::max(1.0, static_cast<double>(paperLvl) - ws));
             v = v + (255.0 - v) * wgt * kw;
         }
@@ -1690,13 +1626,7 @@ void DeburrBinary(PixImage& img) {
             }
             size_t i = static_cast<size_t>(y) * w + x;
             if (dark(x, y)) {
-                // 去除判据（保守口径，实测教训：cnt≤1 的「尖端」判据会吃
-                // 掉 1px 直线的端点，故不用）：
-                //  · cnt==2 且两邻居非对置：拐角型凸刺的中间像素（对置 =
-                //    直线笔画内部，保留）；
-                //  · cnt==3 且三邻居恰成一侧整排（上下左右任一侧的三个邻
-                //    居全黑）：贴在直边上的 1px 凸点。笔画端点的邻居是 L
-                //    形而非整排，不误伤；3×3 点的角点同理。
+                // 去除判据（保守）：cnt==2 且两邻居非对置（拐角凸刺）；cnt==3 且三邻居成一侧整排（直边 1px 凸点）。不用 cnt≤1 判据，会吃掉 1px 直线端点。
                 bool remove = false;
                 if (cnt == 2) {
                     bool opposite = false;
@@ -1729,23 +1659,8 @@ void ComputeImageProtectMask(const PixImage& img, std::vector<uint8_t>& mask) {
     const int w = img.w, h = img.h;
     std::vector<uint8_t> gray;
     ToGray(img, gray);
-    // 块网格：块边 ≈ 短边/44（钳 8..40 px）。块判据（v1.4.1 推广）：
-    //  ①暗块（v1.3.0 原口径）：块均值 <130——黑底超声类大面积暗图。整页
-    //    均匀文字的块均值远在阈值之上（墨覆盖 <30% → 块均值 >180）。
-    //  ②连续色调块：中间调占比 fracMid（灰度∈[36,232]）≥0.75 且灰阶数
-    //    ≥5，或饱和占比 fracSat（(max-min)≥36）≥0.30 且灰阶数 ≥4。照片
-    //    几乎全块中间调（pipebench 基准实测：真照片块 fracMid p10≈0.99、
-    //    灰阶 p10≥14；正文块纸白墨黑两端分布，fracMid p90≈0.42、饱和
-    //    ≈0），分隔干净——亮/中间调彩色照片由此入掩膜（v1.4.0 缺陷：
-    //    只认暗区，彩色临床照片被 CLAHE/墨色全额作用而发灰断层）。灰阶
-    //    门槛只作弱约束（慢渐变块局部近乎平坦、灰阶天然少；平坦块本身
-    //    也不怕 CLAHE，真正的分隔靠 fracMid/fracSat 与双峰护栏）。
-    //  ③双峰护栏：连续色调块再查灰度直方图——两峰相距 ≥60、次峰 ≥主峰
-    //    15%、峰谷 ≤两峰较小者*0.35 判强双峰 = 文字类（纸/墨两峰），
-    //    撤销该块的照片判定并记入 bimodalCell；连通域阶段再按分量包
-    //    围盒内的双峰块密度（≥8%）整分量否决——灰纸文字页的纯纸块
-    //    （单峰中间调）连成整页分量、盒内密布墨块，靠密度否决防整页
-    //    误保护；独立照片分量盒内无双峰块，不受影响。
+    // 块网格：块边 ≈ 短边/44（钳 8..40）。块判据：①暗块（均值 <130）；②连续色调块（fracMid ≥0.75 且灰阶 ≥5，或 fracSat ≥0.30 且灰阶 ≥4）；③双峰护栏（两峰距 ≥60、次峰 ≥主峰 15%、峰谷 ≤小峰*0.35 判文字，撤销照片判定）。
+    // 灰纸文字页靠连通域阶段的双峰块密度（≥8%）整分量否决，防整页误保护。
     int cell = ClampI(std::min(w, h) / 44, 8, 40);
     int gw = (w + cell - 1) / cell, gh = (h + cell - 1) / cell;
     std::vector<uint8_t> darkCell(static_cast<size_t>(gw) * gh, 0);
@@ -1807,8 +1722,7 @@ void ComputeImageProtectMask(const PixImage& img, std::vector<uint8_t>& mask) {
             if (on) darkCell[static_cast<size_t>(gy) * gw + gx] = 1;
         }
     }
-    // 连通域（4 连通）：只保留成规模的图像区（小块孤立的深色标题块/图章/
-    // 彩色标题文字不算图像区，不豁免正文处理）。
+    // 连通域（4 连通）：只保留成规模的图像区，小块深色标题/图章不算。
     std::vector<uint8_t> keep(darkCell.size(), 0), seen(darkCell.size(), 0);
     std::vector<int> stack, comp;
     const int minCells = std::max(10, gw * gh / 100);
@@ -1835,11 +1749,7 @@ void ComputeImageProtectMask(const PixImage& img, std::vector<uint8_t>& mask) {
             }
         }
         if (static_cast<int>(comp.size()) >= minCells) {
-            // 双峰密度否决（v1.4.1）：双峰块本身不入分量（判文字即不登
-            // 记），故按分量包围盒计密度——盒内强双峰（文字）块 ≥8% 且
-            // ≥4 块 → 该分量是文字区的纸面背景（灰纸页纯纸块与墨块在
-            // 盒内共存），整分量撤销保护。独立照片分量的包围盒≈照片本
-            // 身、盒内无双峰块，不受影响。
+            // 双峰密度否决：分量包围盒内双峰块 ≥8% 且 ≥4 块 → 文字区纸面背景，整分量撤销保护；独立照片分量不受影响。
             int bx0 = gw, bx1 = -1, by0 = gh, by1 = -1;
             for (int ci : comp) {
                 bx0 = std::min(bx0, ci % gw); bx1 = std::max(bx1, ci % gw);
@@ -1882,8 +1792,7 @@ void Descreen(PixImage& img) {
     if (img.Empty()) return;
     const int w = img.w, h = img.h;
     const size_t n = static_cast<size_t>(w) * h;
-    // 三通道各做三遍盒模糊（半径 2）≈ 高斯 σ≈2：网屏点阵（工作尺寸下
-    // 周期约 3–6px）被平均掉，笔画级低频结构基本保留。
+    // 三通道各三遍盒模糊（半径 2）≈ 高斯 σ≈2：平均掉网屏点阵，保留笔画级低频。
     for (int ch = 0; ch < 3; ++ch) {
         int shift = 16 - ch * 8;
         std::vector<uint8_t> plane(n);
@@ -1938,11 +1847,8 @@ void BinarizeAdaptive(PixImage& img, int window, int offset) {
     }
 }
 
-// ---------- OpenCV 口径自适应二值化（v1.6.1 分支新增，算法借鉴） ----------
-// 与现有 BinarizeAdaptive 的口径差异：现有方法在图像边界处把窗口截断
-// （按实际行列数算均值）、等号归白（gray >= mean-offset -> 白）；
-// OpenCV adaptiveThreshold 则以 replicate 补边凑满 blockSize 方窗、
-// 阈值 T = 局部统计量 - C、gray > T -> 白（严格大于，等号归黑）。
+// ---------- OpenCV 口径自适应二值化 ----------
+// 与现有法差异：现有法边界截断窗口、等号归白；OpenCV 法 replicate 补边、T=局部统计量−C、gray>T 归白（等号归黑）。
 
 void BinarizeCvMean(PixImage& img, int blockSize, int c) {
     if (img.Empty()) return;
@@ -1957,8 +1863,7 @@ void BinarizeCvMean(PixImage& img, int blockSize, int c) {
         y = ClampI(y, 0, h - 1);
         return gray[static_cast<size_t>(y) * w + x];
     };
-    // colSum[x] = 当前纵窗（y-half..y+half，补边后恒 bs 行）的灰度和；
-    // 行内再横向滑动（索引钳制即补边），窗面积恒 bs*bs。
+    // colSum[x] = 当前纵窗（补边后恒 bs 行）灰度和；行内横向滑动，窗面积恒 bs*bs。
     std::vector<int> colSum(static_cast<size_t>(w), 0);
     for (int yy = -half; yy <= half; ++yy)
         for (int xx = 0; xx < w; ++xx) colSum[static_cast<size_t>(xx)] += gat(xx, yy);
@@ -2002,9 +1907,7 @@ void BinarizeCvGauss(PixImage& img, int blockSize, int c) {
         ksum += kern[static_cast<size_t>(i)];
     }
     for (double& kv : kern) kv /= ksum;
-    // 可分离卷积（replicate 补边，double 累加）；加权和四舍五入到整数
-    // 电平后与原灰度比较（OpenCV 内部为定点核，个别像素可有 ±1 电平
-    // 差，验证数据见本分支回报）。
+    // 可分离卷积（replicate 补边，double 累加）；加权和四舍五入后与原灰度比较（与 OpenCV 定点实现个别像素可差 ±1 电平）。
     std::vector<double> tmp(static_cast<size_t>(w) * h);
     for (int y = 0; y < h; ++y) {
         const uint8_t* grow = &gray[static_cast<size_t>(y) * w];
@@ -2031,7 +1934,7 @@ void BinarizeCvGauss(PixImage& img, int blockSize, int c) {
     }
 }
 
-// ---------- 手动色调级（v1.6.1 分支新增：色阶＋曲线） ----------
+// ---------- 手动色调级（色阶＋曲线） ----------
 
 bool CurveIsIdentity(const std::vector<CurvePoint>& pts) {
     // 空 = 恒等；全部锚点落在对角线上时样条退化为对角线，亦恒等。
@@ -2097,9 +2000,7 @@ void BuildCurveLut(const std::vector<CurvePoint>& ptsIn, uint8_t lut[256]) {
         for (int i = 0; i < 256; ++i) lut[i] = static_cast<uint8_t>(i);
         return;
     }
-    // Fritsch–Carlson 单调三次 Hermite：割线斜率 d、节点切线 m 先取
-    // 相邻割线均值，再按 α²+β²<=9 的圆域条件缩放——单调数据必得单
-    // 调插值，且每段取值不越段端点范围（无过冲、无回环）。
+    // Fritsch–Carlson 单调三次 Hermite：按 α²+β²<=9 缩放切线，单调数据必得单调插值、无过冲。
     std::vector<double> d(static_cast<size_t>(n - 1)), m(static_cast<size_t>(n));
     for (int i = 0; i < n - 1; ++i)
         d[static_cast<size_t>(i)] =
@@ -2145,9 +2046,7 @@ void BuildCurveLut(const std::vector<CurvePoint>& ptsIn, uint8_t lut[256]) {
 
 namespace {
 
-// 色调 LUT 统一应用：R/G/B 通道各走本通道 LUT（先行），亮度通道走
-// 等量增减的增量法（与 InkDeepen 同口径，不动色度，在 RGB 结果上
-// 按其现灰度计算增量）。
+// 色调 LUT 应用：RGB 通道各走本通道 LUT（先行）；亮度通道走等量增减（不动色度）。
 void ApplyToneLuts(PixImage& img, const uint8_t luts[4][256], const bool active[4]) {
     if (img.Empty()) return;
     if (active[1] || active[2] || active[3]) {
@@ -2211,9 +2110,7 @@ void ForceAlpha(PixImage& img) {
 
 namespace {
 
-// 图像区保护回混：processed（img）与处理前快照 before 按掩膜混合，
-// out = img*(1-k) + before*k，k = mask/255 * keep。掩膜全 0 时调用方
-// 不应启用（ApplyPipe 已先验全零并跳过快照，省全图拷贝）。
+// 图像区保护回混：out = img*(1-k) + before*k，k = mask/255 * keep；掩膜全 0 时调用方不启用。
 void BlendProtected(PixImage& img, const PixImage& before, const std::vector<uint8_t>& mask,
                     double keep) {
     if (before.px.size() != img.px.size() || mask.size() != img.px.size()) return;
@@ -2248,10 +2145,7 @@ void CropMaskPlane(std::vector<uint8_t>& mask, int w, int h, int x, int y, int c
 
 } // namespace
 
-// 裁边框计算（与 ApplyPipe 裁边步共用，逻辑自该处原样抽出）：分析内容框
-// 映射到当前图尺寸，再按边距外扩。对称裁切（版心居中，v1.3.0）：目标框
-// = 内容框 ± 等量边距；框越出页域时整体平移回域内而不是单侧削减——
-// 版心在裁后画布上保持居中；仅当目标框比页域还大时才收为页域。
+// 裁边框计算（与 ApplyPipe 共用）：内容框映射到当前图尺寸后按边距等量外扩；越出页域时整体平移回域内（保持版心居中），仅框比页域还大时才收为页域。
 bool ComputePipeCropRect(int imgW, int imgH, const PipeParams& p, const PageAnalysis* ana,
                          int& x, int& y, int& w, int& h) {
     if (!p.crop || !ana || !ana->valid || !ana->hasCrop || ana->anaW <= 0 || ana->anaH <= 0)
@@ -2267,8 +2161,7 @@ bool ComputePipeCropRect(int imgW, int imgH, const PipeParams& p, const PageAnal
     int bx = cx0 - mx, by = cy0 - my;
     cw += 2 * mx;
     ch += 2 * my;
-    // 平移/钳制的域 = 页域（剥边后范围）：边距只许在页域内回补，
-    // 不许回吃黑带；页域缺失（旧分析）时退回整图域。
+    // 边距只许在页域内回补，不许回吃黑带；页域缺失时退回整图域。
     int domX = 0, domY = 0, domW = imgW, domH = imgH;
     if (ana->pageW > 0 && ana->pageH > 0) {
         domX = static_cast<int>(ana->pageX * sx);
@@ -2291,19 +2184,13 @@ bool ComputePipeCropRect(int imgW, int imgH, const PipeParams& p, const PageAnal
 
 void ApplyPipe(PixImage& img, const PipeParams& p, const PageAnalysis* ana) {
     if (img.Empty()) return;
-    // 0) 曲面展平（v1.4.0 实验，可选开关）：位移场在原始分析坐标里
-    // 估得（基线曲率、线性倾斜分量已剥离），必须在纠斜旋转之前应用；
-    // 残余倾角由纠斜随后处理。无场页（平页/图多字少/表格页）自动
-    // 跳过（DewarpImage 内部判 hasDewarp）。
+    // 0) 曲面展平：位移场在原始分析坐标估得，须在纠斜旋转之前应用；无场页自动跳过。
     if (p.dewarp && ana && ana->valid) DewarpImage(img, *ana, p.dewarpStrength);
     // 1) 纠斜：测角（分析）+ 手动微调，合计顺时针补正角 = -skew + manual。
     double corr = p.deskewManual100 / 100.0;
     if (p.deskew && ana && ana->valid) corr += -ana->skewDeg;
     if (std::fabs(corr) > 0.005) RotateImageCW(img, corr);
-    // 1.5) 图像区保护掩膜（v1.3.0 暗区版；v1.4.1 推广到照片/图像区）：
-    // 几何已定（纠斜保画布）；在照度之前算好，裁边时随图同裁。全图无
-    // 成规模图像区时掩膜全 0 → 关闭回混通道（不做快照拷贝，纯文字页
-    // 零额外成本）。
+    // 1.5) 图像区保护掩膜：几何已定，在照度之前算好，裁边时随图同裁；无成规模图像区时掩膜全 0，跳过回混（纯文字页零额外成本）。
     std::vector<uint8_t> mask;
     bool useMask = false;
     if (!p.binarize && (p.illum || p.clahe || p.ink || p.sharpen)) {
@@ -2327,41 +2214,28 @@ void ApplyPipe(PixImage& img, const PipeParams& p, const PageAnalysis* ana) {
             if (useMask) CropMaskPlane(mask, ow, oh, x, y, cw, ch);
         }
     }
-    // 3.5) 去网纹（在裁边后、一切对比/锐化之前：先杀网点频率，后面的
-    // 锐化才不会把网纹当细节放大）。去网纹是用户对照片页的显式意图，
-    // 不走保护回混。
+    // 3.5) 去网纹（裁边后、对比/锐化之前：先杀网点，锐化才不会放大网纹）；用户显式意图，不走保护回混。
     if (p.descreen) Descreen(img);
     // 4) 亮度/对比度/伽马（用户全局手调，不回混）
     if (p.BcgActive()) ApplyBcg(img, p.brightness, p.contrast, p.gamma100);
-    // 4.5) CLAHE 局部对比（仅亮度；二值化自带局部阈值，开启时跳过）。
-    // 图像区回混 97%（v1.4.1 由 90% 提高）：CLAHE 的局部均衡正是照片
-    // 色阶断层/偏色的主因，照片区原则上近全额豁免。
+    // 4.5) CLAHE（仅亮度；二值化开启时跳过）。图像区回混 97%：局部均衡是照片色阶断层主因，照片区近全额豁免。
     if (p.clahe && !p.binarize) {
         if (useMask) snap = img;
         ApplyClahe(img, p.claheClip10 / 10.0);
         if (useMask) BlendProtected(img, snap, mask, 0.97);
     }
-    // 4.6) 墨色加深（仅亮度；二值化开启时跳过，同 CLAHE 口径）。电平
-    // 估计避开图像区（掩膜），免得大面积暗照片劫持墨芯分位。
+    // 4.6) 墨色加深（仅亮度；二值化时跳过）。电平估计避开图像区，免暗照片劫持墨芯分位。
     if (p.ink && !p.binarize) {
         if (useMask) snap = img;
         InkDeepen(img, p.inkStrength, useMask ? &mask : nullptr);
         if (useMask) BlendProtected(img, snap, mask, 0.92);
     }
-    // 4.7) 手动色调级：色阶 -> 曲线（v1.6.1 分支新增）。用户显式手调，
-    // 全强度执行、不走图像区保护回混（与 BCG 同为手动级口径，区别于
-    // 照度/CLAHE/墨色/锐化等自动级的保护衰减）。二值化开启时同样生效
-    // 且排在二值化之前（先调色调再阈值）。两级恒等时整段跳过——管线
-    // 输出与未加级前逐像素一致。
+    // 4.7) 手动色调级：色阶 -> 曲线。用户手调，全强度、不走保护回混；排在二值化之前；两级恒等时整段跳过。
     if (p.LevelsActive()) ApplyLevels(img, p.levels);
     if (p.CurvesActive()) ApplyCurves(img, p.curvePts);
-    // 5) 二值化与去噪/锐化的次序：二值化后做去噪＋去毛刺（锐化对二值
-    // 图无意义）；否则先去噪后锐化（锐化已换引导滤波多尺度细节层，
-    // 见 SharpenGuided）。非二值路径下去毛刺仅在去噪开启且图本身近二
-    // 值时生效（DeburrBinary 内部自检二值性，灰度图自动跳过）。
+    // 5) 二值化后去噪＋去毛刺（锐化对二值图无意义）；否则先去噪后锐化。非二值路径下去毛刺仅在去噪开启且图近二值时生效。
     if (p.binarize) {
-        // 方法分发（v1.6.1 分支新增）：0=现有方法（默认）；1/2=OpenCV
-        // 口径均值/高斯法（参数走 binBlock/binC）。
+        // 方法分发：0=现有方法；1/2=OpenCV 均值/高斯法（参数走 binBlock/binC）。
         if (p.binMethod == 1) BinarizeCvMean(img, p.binBlock, p.binC);
         else if (p.binMethod == 2) BinarizeCvGauss(img, p.binBlock, p.binC);
         else BinarizeAdaptive(img, p.binWindow, p.binOffset);

@@ -1,5 +1,4 @@
-// NetToc 实现：MD5 / kid / a / URL 构造、treeview XML 解析、WinHTTP 获取。
-// 协议定案见 nettoc.h 文件头（2026-12-05 活体实证）。
+// NetToc 实现：MD5 / kid / a / URL 构造、XML 解析、WinHTTP 获取（协议见 nettoc.h）。
 #include "nettoc.h"
 
 #include <windows.h>
@@ -133,9 +132,7 @@ std::string NetTocKidRandom(const std::string& ss) {
         x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
         return x ^ (x >> 31);
     };
-    // K 取值域 [0x10, 0x60]：保证任一项字符码（最大 '\'=0x5C）+K 不溢出
-    // 字节——抓包样本 K 为 0x18/0x37/0x36 均在此域内；溢出后
-    // 服务端按何种算术解码未经实证，不拿真机请求冒险。
+    // K 取 [0x10, 0x60]：保证字符码（最大 0x5C）+K 不溢出字节，溢出后服务端解码未经实证。
     uint8_t k = static_cast<uint8_t>(0x10 + (next() % 0x51));
     uint8_t filler[7];
     uint64_t r = next();
@@ -218,8 +215,7 @@ struct XmlCur {
     }
 };
 
-// 跳过字符数据与 <?...?> / <!--...--> / <!...>，停在下一个开标签或
-// 闭标签的 '<' 处；到 EOF 返回 false。
+// 跳过字符数据与 <?...?>/<!--...-->/<!...>，停在下一个标签 '<' 处；EOF 返回 false。
 bool SkipToMarkup(XmlCur& c) {
     while (!c.Eof()) {
         if (c.Peek() != L'<') {
@@ -353,8 +349,7 @@ void WalkContent(XmlCur& c, int depth, std::vector<TocEntry>& out, bool& ok, boo
     }
 }
 
-// 响应字节 -> UTF-16：实测样本声明与字节均为 UTF-8；声明若写 GBK 家族
-// 则按 CP936 解，其余一律 UTF-8 严格解码（失败即坏响应）。
+// 响应字节 -> UTF-16：声明为 GBK 家族时按 CP936 解，其余 UTF-8 严格解码（失败即坏响应）。
 bool DecodeXmlBytes(const std::vector<uint8_t>& body, std::wstring& out) {
     const uint8_t* d = body.data();
     size_t n = body.size();
@@ -394,8 +389,7 @@ bool NetTocParseXml(const std::vector<uint8_t>& body, std::vector<TocEntry>& ent
     bool ok = true;
     bool sawTreeview = false;
     WalkContent(cur, 1, entries, ok, sawTreeview);
-    // 文档里连 <treeview> 根都没有（如错误页/垃圾响应）按坏响应论，
-    // 与「空 treeview = 该书无目录」严格区分。
+    // 无 <treeview> 根按坏响应，与「空 treeview = 无目录」区分。
     return ok && sawTreeview;
 }
 
@@ -417,8 +411,7 @@ void NetTocApplyOffset(std::vector<TocEntry>& entries, int offset) {
 // ================= WinHTTP 获取 =================
 namespace {
 
-// 环境变量 FOLIOZ_PROXY（可选，显式覆盖）：[http://][user[:pass]@]host[:port]
-// 存在时走该命名代理（并带凭据）；不存在则用系统缺省代理口径。
+// 环境变量 FOLIOZ_PROXY（可选）：[http://][user[:pass]@]host[:port]，存在时走该代理，不存在用系统缺省。
 struct ProxyParts {
     bool set = false;
     std::wstring hostPort;

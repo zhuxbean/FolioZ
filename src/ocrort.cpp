@@ -174,8 +174,7 @@ bool RunSession(OrtSessionWrap& sess, const std::vector<float>& data,
     return true;
 }
 
-// 查询模型自报的输入张量 H/W（固定维有效时返回 true）：v5 分类模型
-// 固定 80x160、两代 rec 固定高 48，动态维则回落调用方缺省。
+// 查询模型自报输入张量 H/W：固定维有效返回 true，动态维回落缺省（v5 分类 80x160，rec 高 48）。
 bool QueryInputHW(OrtSessionWrap& sess, int& hOut, int& wOut) {
     OrtRt& rt = Rt();
     OrtTypeInfo* ti = nullptr;
@@ -205,8 +204,7 @@ bool QueryInputHW(OrtSessionWrap& sess, int& hOut, int& wOut) {
     return ok;
 }
 
-// 识别字典：rec 模型元数据 custom_metadata_map["character"]，'\n' 分隔
-// 的 UTF-8 字符表（PP-OCR 导出模型口径）。
+// 识别字典：rec 元数据 custom_metadata_map["character"]，'\n' 分隔的 UTF-8 字符表。
 bool LoadRecDict(OrtSessionWrap& rec, std::vector<std::wstring>& dict, std::wstring& err) {
     OrtRt& rt = Rt();
     OrtModelMetadata* meta = nullptr;
@@ -258,7 +256,7 @@ struct PackOcrEngine::Impl {
     std::wstring initErr;
     OrtSessionWrap det, cls, rec;
     std::vector<std::wstring> dict;
-    int clsH = 48, clsW = 192; // 会话初始化时按模型自报形状修正（v5 为 80x160）
+    int clsH = 48, clsW = 192; // 初始化时按模型自报形状修正（v5 为 80x160）
     int recH = 48;
 };
 

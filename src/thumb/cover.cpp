@@ -1,7 +1,4 @@
-// 封面缩略图渲染实现（见 cover.h）。
-// 解码管线与主程序 DecodePageImage（main.cpp）同口径：
-// SHCreateMemStream → WIC 自动识别解码器 → 32bppBGRA 转换；
-// 缩放后按白底合成，与主程序缩略图的白底规则一致。
+// 封面缩略图渲染实现（见 cover.h）。解码管线与主程序 DecodePageImage 同口径：SHCreateMemStream → WIC 解码 → 32bppBGRA；缩放后白底合成。
 #include "cover.h"
 
 #include <algorithm>
@@ -29,8 +26,7 @@ HRESULT RenderCoverThumbnail(IStream* stream, UINT cx, HBITMAP* outBmp) {
     if (!stream || !outBmp || cx == 0 || cx > 1024) return E_INVALIDARG;
     *outBmp = nullptr;
 
-    // 1) 封面页图字节：首选随机读（只读中央目录 + 封面条目，大包也不整包
-    //    加载）；流不可 Seek、或随机读失败时，回退整包读入（512 MB 上限）。
+    // 1) 封面页图字节：首选随机读；不可 Seek 或失败时回退整包读入（512 MB 上限）。
     std::vector<uint8_t> imgBytes;
     bool got = false;
     {

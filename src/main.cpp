@@ -1,6 +1,4 @@
-// 新版 UVZ 阅读器 · 一期第三块：显示模式（单页/双页/连续）+ 工具栏 + 缩略图
-// + 设置/会话/MRU/手动书签 + 程序图标。纯 Win32 / WIC / GDI+（仅工具栏图标绘制）。
-// 第一、二块的读链、包体检与修复、转 PDF 代码原样保留。
+// FolioZ 阅读器主程序：读链、显示、工具栏、目录/缩略图、设置与会话、OCR 与导出。纯 Win32 / WIC / GDI+。
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -50,10 +48,9 @@
 
 namespace {
 
-const wchar_t* kAppTitle = L"FolioZ"; // v1.4.1 定名（原占位名「新版UVZ阅读器」）
+const wchar_t* kAppTitle = L"FolioZ";
 const wchar_t* kAppVersion = L"3.1.6"; // 与 version.rc 的 VERSIONINFO 同步
-// 单实例转发魔数（WM_COPYDATA 的 dwData）：第二个进程把书路径传给首实例时
-// 的口令，防其它程序误发 COPYDATA 被当成开书请求。
+// 单实例转发魔数（WM_COPYDATA 的 dwData）：防其它程序误发 COPYDATA 被当成开书请求。
 constexpr ULONG_PTR kSingleInstanceMagic = 0xF01D5A;
 const int kPanelWidth = 268;
 const int kThumbW = 208;
@@ -90,9 +87,9 @@ HINSTANCE g_inst = nullptr;
 HWND g_main = nullptr, g_tree = nullptr, g_view = nullptr, g_status = nullptr;
 HWND g_toolbar = nullptr, g_tabs = nullptr, g_thumbs = nullptr, g_bmList = nullptr;
 HWND g_segCombo = nullptr, g_pageEdit = nullptr, g_pageUnit = nullptr, g_goBtn = nullptr;
-const int kPageUnitW96 = 76; // 页码单元宽 96 DPI 基线（紧凑单框比例，v1.4.1）
+const int kPageUnitW96 = 76; // 页码单元宽 96 DPI 基线
 HWND g_zoomCombo = nullptr, g_zoomEdit = nullptr; // 缩放组合框本体与它的编辑子窗
-HWND g_zoomDisp = nullptr; // 缩放显示态（自绘只读，v1.4.1 兜底形态）：常态占槽位，真组合框仅交互时亮出
+HWND g_zoomDisp = nullptr; // 缩放显示态（自绘只读）：常态占槽位，真组合框仅交互时亮出
 ZoomBoxState g_zoomState = ZoomBoxState::Display; // Display 时真组合框必隐藏（选区无从显示的不变量）
 std::wstring g_zoomDispText = L"100%";            // 显示态绘制文本（SyncZoomCombo 维护）
 bool g_zoomDropSel = false; // 本次下拉已发生 SELCHANGE（CBN_CLOSEUP 据此分辨空关）
@@ -114,10 +111,7 @@ int g_cur = -1;          // 当前页序列下标，-1 = 未打开
 ZoomMode g_zoom = ZoomMode::FitPage;
 double g_customScale = 1.0;
 int g_dispMode = DispSingle;
-// 显示模式 = 页布局（单/双）× 滚动方式（翻页/连续）的组合：0 单页+翻页、
-// 1 双页+翻页、2 单页+连续、3 双页+连续。原三选一互斥枚举下双页与连续
-// 不可兼得（双页时布局只有当前一组、滚轮只能整组翻页），Judy 真机反馈后
-// 改为可组合模型，全部判定走这两个谓词。
+// 显示模式 = 页布局（单/双）× 滚动方式（翻页/连续）：0 单页+翻页、1 双页+翻页、2 单页+连续、3 双页+连续；全部判定走这两个谓词。
 bool DualLayout() { return g_dispMode == DispDual || g_dispMode == DispDualCont; }
 bool ContScroll() { return g_dispMode == DispContinuous || g_dispMode == DispDualCont; }
 bool g_flipRTL = false;
@@ -131,11 +125,8 @@ ReaderSettings g_set;
 MruList g_mru;
 std::vector<BookmarkItem> g_bookmarks;
 
-// ---------- v1.1.0 多书标签（底部标签栏） ----------
-// 模型：全局 g_book/视图状态永远是「活动书」的工作区；每本打开的书另有
-// 一个 BookTabState 快照（非活动时连 Book 本体一起收进快照）。切换 =
-// 捕获活动书快照 -> 清全部派生缓存 -> 挂接目标书快照并重建 UI。
-// 缓存切换即释放是既定口径（切回重渲染可接受），源句柄随 Book 按书持有。
+// ---------- 多书标签（底部标签栏） ----------
+// 全局状态永远是活动书的工作区；非活动书连 Book 本体收进 BookTabState 快照，切换时清全部派生缓存后挂接目标书。
 struct BookTabState {
     std::unique_ptr<Book> book; // 非活动时持有 Book 本体；活动时为空（在 g_book）
     std::wstring path;
@@ -160,7 +151,7 @@ HWND g_bookBar = nullptr; // 底部书标签栏（自绘控件，类名 UvzBookT
 const int kBookBarH = 27;
 int g_tabScrollPx = 0;   // 标签栏横向滚动偏移（像素）
 int g_tabHover = -1;     // 悬停的标签下标（tooltip 用）
-int g_tabHoverClose = -1; // 悬停在其 ✕ 上的标签下标（-1 = 无，v1.2.0 轻量叉悬停态）
+int g_tabHoverClose = -1; // 悬停在其 ✕ 上的标签下标（-1 = 无）
 HWND g_tabTip = nullptr; // 标签栏 tooltip
 struct TabGeom {
     RECT tab{0, 0, 0, 0};
@@ -175,22 +166,12 @@ void UpdateBookTabBar();       // 前置声明
 void LayoutBookTabBar();       // 前置声明（重算 g_tabGeom 并重绘）
 int BookBarH();                // 前置声明：标签栏高（kBookBarH 按当前 DPI 缩放）
 
-// ---------- 全局 UI 字体（统一字体修正） ----------
-// 此前全程序从不自建字体：只有工具栏右侧 4 个控件与目录编辑器树被零散地
-// 设成 DEFAULT_GUI_FONT，其余控件（页签/目录树/缩略图/书签/状态栏/全部
-// 对话框）各自吃系统缺省字体，中文 Windows 上缺省映射与 GUI 字体不是同一
-// 套，观感不一且发糊。统一为单一字体对象：微软雅黑 UI 9pt 常规，
-// WM_SETFONT 全量下发（主窗口在 WM_CREATE 末尾、各对话框在 WM_INITDIALOG）。
-// 注：菜单字体与系统对话框（打开/打印）字体由操作系统决定，程序不可改；
-// 字号按主窗口当前 DPI 换算，DPI 变化时重建并全量下发（见下方高 DPI 段）。
+// ---------- 全局 UI 字体 ----------
+// 全程序统一单一字体对象（微软雅黑 UI 9pt 常规），WM_SETFONT 全量下发；菜单与系统对话框字体由系统决定，程序不可改。字号按当前 DPI 换算，DPI 变化时重建。
 HFONT g_uiFont = nullptr;
 
-// ---------- 高 DPI（PerMonitorV2，v1.2.0） ----------
-// 清单声明 PerMonitorV2 后系统不再把窗口位图拉伸上屏，全部度量按窗口
-// 所在显示器的 DPI 出物理像素：g_dpi 为主窗口当前 DPI（WM_CREATE 取
-// 窗口 DPI、WM_DPICHANGED 维护），Scale() 是唯一的度量缩放入口（设计
-// 基线 96 DPI；公式在 viewlogic::DpiScaleValue，原生测试覆盖实码）。
-// 例外：页面缩放百分比是内容缩放，与 DPI 解耦，不经 Scale()。
+// ---------- 高 DPI（PerMonitorV2） ----------
+// 全部度量按窗口所在显示器的 DPI 出物理像素：g_dpi 为主窗口当前 DPI，Scale() 是唯一度量缩放入口（基线 96 DPI）。例外：页面缩放百分比是内容缩放，与 DPI 解耦，不经 Scale()。
 int g_dpi = 96;
 int g_uiFontDpi = 96; // g_uiFont 按哪个 DPI 建的（变化时重建）
 int Scale(int v) { return DpiScaleValue(v, g_dpi); }
@@ -212,8 +193,7 @@ HFONT CreateUiFont() {
 int BookBarH() { return Scale(kBookBarH); }
 void ApplyUiFont(HWND root); // 前置声明（实现紧随其后）
 
-// DPI 变化（或窗口在异 DPI 屏上创建）时按 g_dpi 重建统一字体并全量下发。
-// 调用方负责随后 LayoutMain + RefreshView；工具栏图列表由调用方另行重建。
+// DPI 变化时按 g_dpi 重建统一字体并全量下发；调用方负责随后 LayoutMain + RefreshView，工具栏图列表另行重建。
 void RebuildUiFontForDpi() {
     if (g_uiFontDpi == g_dpi) return;
     HFONT nf = CreateUiFontForDpi(g_dpi);
@@ -225,12 +205,7 @@ void RebuildUiFontForDpi() {
     if (old) DeleteObject(old);
 }
 
-// 对话框的 DPI 口径（v1.2.0 核实）：全部自建对话框走内存模板
-// （DS_SETFONT + 对话框单位），对话框管理器按模板字体度量随当前 DPI
-// 换算布局，管线对话框的动态控件走 MapDialogRect 同口径——均由系统
-// 缩放，程序不得再手动缩放（会叠加成双倍）。唯一例外是两个进度对话框
-// 里以裸像素 CreateWindowEx 的进度条，创建处已用 Scale() 换算。
-// 系统公共对话框（打开/保存/打印）同理由系统缩放。
+// 对话框的 DPI 口径：自建对话框走内存模板（DS_SETFONT + 对话框单位），由系统按 DPI 缩放，程序不得再手动缩放（会叠加成双倍）。唯一例外是进度对话框里裸像素创建的进度条，创建处已用 Scale() 换算。
 
 BOOL CALLBACK ApplyUiFontProc(HWND child, LPARAM) {
     if (g_uiFont) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
@@ -268,7 +243,7 @@ void EraseBmp(int idx) {
 }
 
 void ClearScaledCache(); // 前置声明：已缩放页图缓存随源图缓存一并失效（实现在下方）
-void ClearPipeCaches();  // 前置声明：二期处理结果/分析缓存随源图缓存一并失效（实现在管线段）
+void ClearPipeCaches();  // 前置声明：处理结果/分析缓存随源图缓存一并失效（实现在管线段）
 
 void ClearBitmapCache() {
     for (auto& kv : g_bmpCache)
@@ -280,22 +255,16 @@ void ClearBitmapCache() {
     ClearPipeCaches();  // 处理结果与页面分析同样是源图衍生物（旋转会让分析坐标失效）
 }
 
-// ---------- 二期：图像处理管线（GUI 侧集成） ----------
-// 落点：管线插在解码（GetSrcBitmapRaw）与消费（布局/绘制/缩略图/导出）之间。
-// GetPageBitmap(显示页) = 源页解码+旋转 -> [管线] -> (双页分割取半页)。
-// 显示路径只处理 ≤2048 的工作图（分析坐标归一化，导出时同一分析用于全分辨率）。
+// ---------- 图像处理管线（GUI 侧集成） ----------
+// 管线插在解码（GetSrcBitmapRaw）与消费（布局/绘制/缩略图/导出）之间：GetPageBitmap = 源页解码+旋转 -> [管线] -> 双页分割取半页。显示路径只处理 ≤2048 的工作图，导出时同一分析用于全分辨率。
 PipeParams g_pipe;    // 当前书的工作参数（开书时由按书预设/缺省预设载入）
 bool g_pipeOn = false; // 全局处理开关（与 g_set.pipeOn 同步持久化）
 
 bool PipeOn() { return g_pipeOn && (g_pipe.AnyPixelOp() || g_pipe.split); }
 bool AlphaDisplay() { return PipeOn() && g_pipe.forceAlpha; }
 
-// ---------- 三期：OCR 子系统（GUI 侧状态） ----------
-// 引擎选择口径（SummarizeOcrEngines 单一出处）：按设置里的变体偏好，
-// 组件包实体引擎（v4 默认 / v5 变体）优先于 Windows 系统 OCR，指定
-// 变体不可用时回落并在状态行注明；都无则状态行明示无可用引擎。探测
-// 结果缓存于 g_ocrStatus，菜单弹出、打开设置与每次 OCR 命令前刷新
-// （组件包可由用户中途放入程序目录）。
+// ---------- OCR 子系统（GUI 侧状态） ----------
+// 引擎选择以 SummarizeOcrEngines 为准：组件包引擎（v4 默认 / v5 变体）优先于 Windows 系统 OCR，指定变体不可用时回落并在状态行注明，都无则明示无可用引擎。探测结果缓存于 g_ocrStatus，菜单弹出、打开设置与每次 OCR 命令前刷新。
 HMENU g_ocrMenu = nullptr;
 OcrEngineStatus g_ocrStatus;
 bool g_ocrStatusReady = false;
@@ -350,8 +319,7 @@ std::vector<IgnoreRect> LoadCurrentIgnoreRects() {
 
 const int kPipeWorkMax = 2048; // 显示路径工作图最长边
 
-// 显示页序：双页分割开启时一源页展开为左右两显示页；g_cur 与全局页码口径
-// 一律是显示页下标，源页口径只在 Book/目录/体检内部使用。
+// 显示页序：双页分割开启时一源页展开为左右两显示页；g_cur 与全局页码一律是显示页下标，源页口径只在 Book/目录/体检内部使用。
 struct DispItem {
     int src = 0;
     int half = 0; // 0 整页 1 左半 2 右半
@@ -476,16 +444,8 @@ const size_t kDispProcMaxBytes = 96u * 1024 * 1024;
 const size_t kDispProcMaxPages = 8;
 std::map<int, int> g_spineCache; // 源页 -> 处理后整页坐标下的有效中缝（分割时写入）
 
-// ---------- 显示管线异步通道（状态部分；投递/工作线程/完成处理在 GetSrcProcessed 后） ----------
-// v1.0.0 真机 P0 的教训：管线开启时，连续布局逐页向 PipeDimsOf 要尺寸，旧
-// PipeDimsOf 无条件现算整页分析（解码+纠斜/内容框/中缝三项检测），357 页的书
-// 在 UI 线程上一口气算完整本——系统事件日志 Application Hang 1002、
-// HangType=Unknown（UI 线程自陷长计算、非跨线程互等）正是此形。修法两条：
-// ①布局取尺寸只偷看已缓存的分析，绝不在布局里现算（见 PipeDimsOf）；
-// ②显示页图的处理投递到进程级专用工作线程（纯 PixImage 计算，不碰
-// GDI/WIC/全局缓存），完成经 PostMessage 回 UI 线程入缓存并失效重绘；
-// 未就绪期间绘制层先显示原图（强制透明除外，其 alpha 口径与原图不同，
-// 未就绪时画占位）。同步全分辨率通道（打印/导出/另存）不受影响。
+// ---------- 显示管线异步通道（状态部分） ----------
+// 布局取尺寸只偷看已缓存的分析，绝不在布局里现算——布局是全书逐页调用，现算整页分析会让 UI 线程陷在长计算里被系统判「未响应」。显示页处理投递到专用工作线程（纯 PixImage 计算），完成经 PostMessage 回 UI 线程入缓存；未就绪期间先显示原图（强制透明除外：alpha 口径不同，未就绪画占位）。同步全分辨率通道（打印/导出/另存）不受影响。
 const UINT WM_PIPEPAGE_READY = WM_APP + 22;
 struct PipeJob {
     int src = 0;
@@ -506,11 +466,8 @@ struct PipeResult {
 std::atomic<uint64_t> g_pipeGen{0}; // 代次：ClearPipeCaches 时递增，过期结果一律丢弃
 std::set<int> g_pipePending;        // 已投递未完成的源页（UI 线程）
 std::set<int> g_pipeFailed;         // 本代次内处理失败的源页，不再重复投递（UI 线程）
-// ---------- 完成合并应用（v1.1.0） ----------
-// 热修后逐页完成逐页应用：滚动中处理图一页页当面换入、尺寸变化逐页重排，
-// 观感糙。改为：完成结果先暂存，100ms 定时器批量应用（一次入缓存、一次
-// 失效、至多一次重排）；裁边/分割引起的重排若赶上滚动进行中，延后到
-// 滚动停顿（≥180ms 无滚动活动）再做（重排本身有锚点补偿保位）。
+// ---------- 完成合并应用 ----------
+// 完成结果先暂存，100ms 定时器批量应用（一次入缓存、一次失效、至多一次重排）；裁边/分割引起的重排若赶上滚动进行中，延后到滚动停顿（≥180ms 无滚动活动）再做（重排有锚点补偿保位）。
 std::vector<PipeResult*> g_pipeApplyStash; // 已完成待合并应用的结果（UI 线程持有）
 std::set<int> g_pipeStashed;               // 已完成未应用的源页（防重复投递/占位判定）
 bool g_pipeApplyTimerOn = false;
@@ -545,8 +502,7 @@ void ClearPipeCaches() {
     g_dispProcBytes = 0;
     g_analysis.clear();
     g_spineCache.clear();
-    // 异步通道换代：在途/排队中的旧结果（旧参数/旧书/旧朝向）回来时一律作废，
-    // 待处理与失败集合随代次清空（队列里的旧任务由工作线程按代次跳过）。
+    // 异步通道换代：在途/排队中的旧结果（旧参数/旧书/旧朝向）回来时一律作废，待处理与失败集合随代次清空。
     g_pipeGen.fetch_add(1);
     g_pipePending.clear();
     g_pipeFailed.clear();
@@ -610,12 +566,7 @@ void ProcCacheErase(std::map<int, BmpEntry>& cache, std::list<int>& lru, size_t&
     lru.remove(key);
 }
 
-// 源页处理后（分割前）的整页位图（显示路径）。管线关时直通源图缓存。
-// 管线开时不在 UI 线程现算：命中处理缓存直接返回；未命中只投递异步处理
-// （KickPipeJob），本次先回原图顶上（处理完成的消息回来后自动换成处理图）；
-// 强制透明时原图的 alpha 口径不对（纸面不是透明），未就绪返回未就绪、
-// 由绘制层画占位。同步全分辨率处理在 RenderPageFullRes（打印/导出/另存），
-// 不经此路。
+// 源页处理后（分割前）的整页位图（显示路径）。管线关时直通源图缓存；开时不在 UI 线程现算：命中处理缓存直接返回，未命中只投递异步处理、本次先回原图顶上；强制透明时原图 alpha 口径不对，未就绪返回未就绪、由绘制层画占位。同步全分辨率处理在 RenderPageFullRes，不经此路。
 bool GetSrcProcessed(int src, HBITMAP& out, int& w, int& h) {
     if (!PipeOn()) return GetSrcBitmapRaw(src, out, w, h);
     if (ProcCacheGet(g_srcProcCache, g_srcProcLru, src, out, w, h)) return true;
@@ -625,10 +576,7 @@ bool GetSrcProcessed(int src, HBITMAP& out, int& w, int& h) {
 }
 
 // ---------- 显示管线异步通道（工作线程/投递/完成处理） ----------
-// 工作线程只做纯 PixImage 计算（imgpipe 全部函数无状态、无全局），不碰
-// GDI/WIC/任何全局缓存；与 UI 线程之间只经互斥队列与 PostMessage 交接。
-// 计算口径与旧同步实现逐项一致：分析在全尺寸源图降 1400 上做，处理在
-// 降到 kPipeWorkMax 的工作图上做，中缝在处理后整页上检测。
+// 工作线程只做纯 PixImage 计算（无状态、无全局），不碰 GDI/WIC/全局缓存；与 UI 线程只经互斥队列与 PostMessage 交接。分析在全尺寸源图降 1400 上做，处理在降到 kPipeWorkMax 的工作图上做，中缝在处理后整页上检测。
 void PipeWorkerMain() {
     for (;;) {
         PipeJob* job = nullptr;
@@ -675,17 +623,12 @@ void EnsurePipeWorker() {
     static bool started = false;
     if (started) return;
     started = true;
-    // 双工作者：管线计算是纯 PixImage 函数（无状态、不碰 GDI/WIC/全局
-    // 缓存），两条线程只经互斥队列与代次原子量交接，结果经 PostMessage
-    // 回 UI 线程合并应用——并发不改变缓存/代次语义，只把吞吐翻倍，
-    // 预取窗口（前 8/后 4 显示页）能在滚动间隙里更快备齐。
+    // 双工作者：管线计算是纯 PixImage 函数，两条线程只经互斥队列与代次原子量交接，结果经 PostMessage 回 UI 线程合并应用——并发不改变缓存/代次语义，只提高吞吐。
     std::thread(PipeWorkerMain).detach();
     std::thread(PipeWorkerMain).detach();
 }
 
-// 投递一页的异步处理（UI 线程）。已缓存/在途/已暂存待应用/已失败都不
-// 重复投递；源图尚未就绪（如 PDF 异步渲染未落地）时不投递，绘制层
-// 后续帧会再试。prefetch=true 的单子在预取窗口外移时可被剪除。
+// 投递一页的异步处理（UI 线程）。已缓存/在途/已暂存/已失败都不重复投递；源图尚未就绪时不投递，绘制层后续帧会再试。prefetch=true 的单子在预取窗口外移时可被剪除。
 void KickPipeJob(int src, bool prefetch) {
     if (!PipeOn() || !g_book) return;
     if (g_pipePending.count(src) || g_pipeFailed.count(src) || g_pipeStashed.count(src)) return;
@@ -720,9 +663,7 @@ bool PipePagePending(int dispPage) {
     return src >= 0 && (g_pipePending.count(src) > 0 || g_pipeStashed.count(src) > 0);
 }
 
-// 异步处理完成（UI 线程，WM_PIPEPAGE_READY）：结果先暂存，由 100ms
-// 定时器合并应用（见 ApplyPipeStash）——滚动中不再逐页当面换图、逐页
-// 失效重绘。失败/过期在此即时了结（不进暂存）。
+// 异步处理完成（UI 线程）：结果先暂存，由 100ms 定时器合并应用（见 ApplyPipeStash）；失败/过期在此即时了结，不进暂存。
 void OnPipePageReady(PipeResult* res) {
     if (!res) return;
     std::unique_ptr<PipeResult> guard(res);
@@ -742,10 +683,7 @@ void OnPipePageReady(PipeResult* res) {
     }
 }
 
-// 合并应用一批完成结果：逐个入缓存（分析/中缝/处理图 + 衍生缓存擦除，
-// 口径与旧逐页应用一致），整批只触发至多一次失效重绘；任一页尺寸
-// 与布局估计不符（裁边/分割）时整批只重排一次——且若滚动正在进行，
-// 重排延后到停顿点（g_pipeRelayoutPending，定时器后续拍补上）。
+// 合并应用一批完成结果：逐个入缓存（分析/中缝/处理图 + 衍生缓存擦除），整批至多一次失效重绘；任一页尺寸与布局估计不符时整批只重排一次，且滚动进行中则延后到停顿点。
 void ApplyPipeStash() {
     if (g_pipeApplyStash.empty() || !g_book) return;
     std::vector<PipeResult*> batch;
@@ -785,9 +723,7 @@ void ApplyPipeStash() {
             RefreshView(); // 重排（连续模式有锚点补偿，阅读位置不跳）
         }
     } else if (GetTickCount() - g_lastScrollTick < 180) {
-        // 滚动中先记账：平移帧的新露条带会继续按当前缓存绘制（当面换图是
-        // 既有口径），停顿点再整帧重绘把新旧条带统一成同一版本（见
-        // InvalidateViewContent 的淡带根因说明）。
+        // 滚动中先记账：平移帧的新露条带继续按当前缓存绘制，停顿点再整帧重绘把新旧条带统一成同一版本（见 InvalidateViewContent）。
         g_pipeRepaintPending = true;
     } else {
         InvalidateViewContent();
@@ -796,8 +732,7 @@ void ApplyPipeStash() {
     PrefetchPipeWindow(); // 落地后顺势把预取窗口补齐（滚动方向前方的页提前备好）
 }
 
-// 100ms 合并定时器：应用暂存；被延后的重排在滚动停顿 ≥180ms 后补上；
-// 无事可做时自停（下次有结果完成时由 OnPipePageReady 重新武装）。
+// 100ms 合并定时器：应用暂存；被延后的重排在滚动停顿 ≥180ms 后补上；无事可做时自停。
 void OnPipeApplyTimer() {
     ApplyPipeStash();
     if (g_pipeRelayoutPending && GetTickCount() - g_lastScrollTick >= 180) {
@@ -814,14 +749,7 @@ void OnPipeApplyTimer() {
     }
 }
 
-// 处理后尺寸与中缝估计（不触发整页处理、不触发整页分析，供布局探尺寸）：
-// 工作尺寸 -> 分析内容框映射 -> 中缝由分析中缝映射（与处理完成的实测
-// 中缝可能差几个像素，半页位图本身用实测值裁切，布局仅差一个均匀缩放，可接受）。
-// 分析只偷看缓存：布局是全书逐页调用的热路径，绝不能在这里现算分析——
-// v1.0.0 曾在此无条件调用 GetAnalysis，管线一开、连续布局逐页解码+分析
-// 整本书，UI 线程陷在长计算里被系统判「未响应」（HangType=Unknown）。
-// 分析未就绪时按原图工作尺寸估算（中缝取中点、不裁边），处理完成的消息
-// 回来后由 OnPipePageReady 比对实测尺寸、必要时重排修正。
+// 处理后尺寸与中缝估计（不触发整页处理/分析，供布局探尺寸）：工作尺寸 -> 分析内容框映射 -> 中缝由分析中缝映射（与实测可能差几像素，布局仅差一个均匀缩放，可接受）。分析只偷看缓存：布局是全书逐页热路径，绝不能在这里现算分析（曾因此让 UI 线程长计算被判「未响应」）；未就绪时按原图工作尺寸估算，处理完成回来后比对实测尺寸、必要时重排修正。
 bool PipeDimsOf(int src, int& procW, int& procH, int& spineX) {
     int rw = 0, rh = 0;
     {
@@ -875,13 +803,8 @@ bool PipeDimsOf(int src, int& procW, int& procH, int& spineX) {
     return true;
 }
 
-// ---------- 已缩放页图缓存（当前显示尺寸的页图） ----------
-// WM_PAINT 原先每帧都把全分辨率源图（动辄 1600×2300）用 HALFTONE 缩放一遍，
-// 滚动一格＝整屏可见页全量重缩放一遍——这是连续滚动顿挫的主因。改为每页在
-// 每个目标尺寸下只缩放一次并缓存，之后滚动/重绘命中缓存走 BitBlt，贵活只做一次。
-// 失效策略：目标尺寸写进键，缩放比/窗口尺寸一变自然换键、旧条目靠 LRU 淘汰；
-// 源图缓存清空时经 ClearBitmapCache 连带清空本缓存。预算沿用源图缓存的思路
-// （字节上限＋条目上限双限），缩放图远小于源图，128MB 足够覆盖滚动局部性。
+// ---------- 已缩放页图缓存 ----------
+// 每页在每个目标尺寸下只缩放一次并缓存，滚动/重绘命中缓存走 BitBlt，避免每帧把全分辨率源图 HALFTONE 重缩放。失效：目标尺寸写进键，缩放比/窗口尺寸一变自然换键、旧条目靠 LRU 淘汰；源图缓存清空时连带清空本缓存。预算 128MB。
 struct ScaledKey {
     int page = 0, w = 0, h = 0;
     bool operator<(const ScaledKey& o) const {
@@ -909,9 +832,7 @@ void ClearScaledCache() {
     g_scaledCacheBytes = 0;
 }
 
-// 取某页在目标显示尺寸 (dw,dh) 下的位图（缓存所有，调用方不得删除）。
-// 首次出现该尺寸时用 HALFTONE 从源图缩放一次并入缓存；失败返回 nullptr，
-// 调用方退回直接 StretchBlt 源图（旧路径，行为不变）。
+// 取某页在目标显示尺寸 (dw,dh) 下的位图（缓存所有，调用方不得删除）。首次出现该尺寸时用 HALFTONE 从源图缩放一次并入缓存；失败返回 nullptr，调用方退回直接 StretchBlt 源图。
 HBITMAP GetScaledBitmap(HDC refDc, int page, HBITMAP srcBmp, int sw, int sh, int dw, int dh) {
     if (!srcBmp || dw <= 0 || dh <= 0) return nullptr;
     ScaledKey key{page, dw, dh};
@@ -985,8 +906,7 @@ HBITMAP GetScaledBitmap(HDC refDc, int page, HBITMAP srcBmp, int sw, int sh, int
     return scaled;
 }
 
-// 擦除某显示页的全部已缩放图（源图版本变更时用：管线处理图到达后，
-// 按原图缩放出的条目必须作废，否则绘制层会一直命中旧图）。
+// 擦除某显示页的全部已缩放图：源图版本变更时用（处理图到达后，按原图缩放出的条目必须作废，否则一直命中旧图）。
 void EraseScaledForPage(int dispPage) {
     for (auto it = g_scaledCache.begin(); it != g_scaledCache.end();) {
         if (it->first.page != dispPage) {
@@ -1026,8 +946,7 @@ void EraseThumbEntry(int dispPage) {
     g_thumbLru.remove(dispPage);
 }
 
-// 只重置条目度量（不动已缓存的缩略图与滚动位置）：处理后尺寸变化时，
-// EnsureThumbMetrics 见尺寸表为空会按新尺寸重算条目高。
+// 只重置条目度量（不动已缓存的缩略图与滚动位置）：处理后尺寸变化时，EnsureThumbMetrics 会按新尺寸重算条目高。
 void ResetThumbMetrics() {
     g_thumbItemH.clear();
     g_thumbTotalH = 0;
@@ -1103,14 +1022,7 @@ bool DecodePageImage(const std::vector<uint8_t>& bytes, HBITMAP& outBmp, int& ou
     return true;
 }
 
-// 页图 DPI（状态栏读数用）：WIC 读文件元数据分辨率（JFIF 密度 / PNG
-// pHYs / TIFF Resolution）；无元数据时 WIC 报 96——扫描页没有 96 DPI
-// 的，视为未知。v3.1.5：未知不再按扫描惯例取 300（那是编造的数字，
-// Mars：没有 dpi 就显示横杠）；归一化为 0 表示未知，调用方先试字节
-// 解析兜底（ParseImageDpiFromBytes），仍无则状态栏显示 "-"。
-// v3.1.4 修：96→未知的归一化必须在 WIC 值进缓存前做——否则
-// ProbePageDimsRaw 顺带缓存的 96 会绕过 ProbePageDpiRaw 的归一化，
-// 状态栏会直接显示 96dpi。
+// 页图 DPI（状态栏读数用）：WIC 读文件元数据（JFIF 密度 / PNG pHYs / TIFF Resolution）；无元数据时 WIC 报 96，扫描页没有 96 DPI 的，视为未知、归一化为 0，调用方先试字节解析兜底（ParseImageDpiFromBytes），仍无则显示 "-"。注意：96→未知的归一化必须在 WIC 值进缓存前做，否则顺带缓存的 96 会绕过归一化。
 static void NormalizeUnknownDpi(double& dx, double& dy) {
     if (std::fabs(dx - 96.0) < 0.5 && std::fabs(dy - 96.0) < 0.5) {
         dx = dy = 0.0; // 未知
@@ -1149,10 +1061,7 @@ bool ProbePageDimsRaw(int idx, int& outW, int& outH) {
     if (FAILED(hr) || !frame) return false;
     UINT w = 0, h = 0;
     frame->GetSize(&w, &h);
-    // 顺带取文件元数据 DPI（状态栏读数用）：JFIF 密度 / PNG pHYs /
-    // TIFF Resolution；无元数据时 WIC 报 96，见 NormalizeUnknownDpi。
-    // WIC 无值时直接解析源字节兜底（JFIF/EXIF/pHYs），仍无则记未知
-    // （0,0），与 ProbePageDpiRaw 同一口径。
+    // 顺带取文件元数据 DPI（状态栏读数用）；无元数据时 WIC 报 96，见 NormalizeUnknownDpi。WIC 无值时直接解析源字节兜底（JFIF/EXIF/pHYs），仍无则记未知（0,0）。
     double fdx = 0, fdy = 0;
     if (SUCCEEDED(frame->GetResolution(&fdx, &fdy)) && fdx > 0 && fdy > 0)
         NormalizeUnknownDpi(fdx, fdy);
@@ -1174,11 +1083,7 @@ bool ProbePageDimsRaw(int idx, int& outW, int& outH) {
     return true;
 }
 
-// 探页图 DPI（状态栏读数用）：优先用书源自报（PDF 为 150 渲染 DPI），
-// 其次用 WIC 读文件元数据分辨率；无元数据时 WIC 报 96，归一化见
-// NormalizeUnknownDpi（定义在 ProbePageDimsRaw 之前），再试字节解析
-// 兜底（ParseImageDpiFromBytes）；仍无返回 false（未知，调用方显示
-// 横杠 "-"）。v3.1.5：不再取 300。
+// 探页图 DPI（状态栏读数用）：优先书源自报（PDF 为 150 渲染 DPI），其次 WIC 元数据；96 归一化为未知（见 NormalizeUnknownDpi）后再试字节解析兜底；仍无返回 false（未知，调用方显示 "-"）。
 bool ProbePageDpiRaw(int idx, double& dpiX, double& dpiY) {
     auto it = g_dpiCache.find(idx);
     if (it != g_dpiCache.end()) {
@@ -1228,8 +1133,7 @@ bool ProbePageDpiRaw(int idx, double& dpiX, double& dpiY) {
     return dx > 0 && dy > 0;
 }
 
-// 显示尺寸（参数为显示页下标）：管线关 = 源页解码尺寸（含旋转宽高互换）；
-// 管线开 = 处理后尺寸（半页为对应半宽），优先取现成位图、否则按分析估计。
+// 显示尺寸（参数为显示页下标）：管线关 = 源页解码尺寸（含旋转宽高互换）；管线开 = 处理后尺寸（半页为对应半宽），优先取现成位图、否则按分析估计。
 bool GetPageDims(int d, int& outW, int& outH) {
     int src = DispSrc(d);
     if (src < 0) src = d;
@@ -1321,11 +1225,7 @@ HBITMAP RotateBitmapPixels(HBITMAP src, int w, int h, int rotCW, int& outW, int&
 }
 
 // ---------- PDF 异步渲染（视图通道） ----------
-// 视图取图不走同步 ReadPage：PDF 页渲染在专用渲染线程上排队完成，
-// 本层只投递请求、接收完成消息、把 PNG 解码入既有位图缓存。布局尺寸
-// 由 ProbePageSize 给出（不渲染），请求未完成时页面先白页占位，完成
-// 后失效重绘贴图。导出/打印/全分辨率渲染仍走同步 ReadPage（其等待在
-// 渲染服务一侧，单向依赖不构成跨线程互等——见 pdfwinrt.cpp 说明）。
+// 视图取图不走同步 ReadPage：PDF 页渲染在专用渲染线程排队完成，本层只投递请求、接收完成消息、把 PNG 解码入既有位图缓存。布局尺寸由 ProbePageSize 给出（不渲染），未完成时页面先白页占位。导出/打印/全分辨率渲染仍走同步 ReadPage。
 const UINT WM_PDFPAGE_READY = WM_APP + 21;
 struct PdfPendingInfo {
     int src = 0;
@@ -1358,8 +1258,7 @@ void KickPdfRender(int src) {
     g_pdfByCookie[cookie] = info;
 }
 
-// 页字节 -> 解码 -> 旋转 -> 入源页位图缓存。同步读链与 PDF 异步完成
-// 共用同一落点，保证两条路径的缓存口径一致。
+// 页字节 -> 解码 -> 旋转 -> 入源页位图缓存。同步读链与 PDF 异步完成共用同一落点，保证两条路径缓存口径一致。
 bool InsertRawBitmapFromBytes(int idx, const std::vector<uint8_t>& bytes) {
     HBITMAP bmp = nullptr;
     int w = 0, h = 0;
@@ -1413,12 +1312,7 @@ bool GetSrcBitmapRaw(int idx, HBITMAP& outBmp, int& outW, int& outH) {
     return GetSrcBitmapRaw(idx, outBmp, outW, outH); // 刚入缓存，必命中
 }
 
-// 取显示页位图（布局/绘制/缩略图的统一入口）：整页 = 源页处理结果；
-// 半页 = 处理后整页按实测中缝裁出的对应一半（独立缓存）。
-// 处理图未就绪时（异步通道在途）：整页由 GetSrcProcessed 回原图顶上；
-// 半页用原图降到工作尺寸、按估计中缝先切一半顶上（临时半页入半页缓存，
-// 处理完成时被 OnPipePageReady 擦除、按实测中缝重切）。强制透明未就绪
-// 时不回原图（alpha 口径不对），返回未就绪由绘制层画占位。
+// 取显示页位图（布局/绘制/缩略图的统一入口）：整页 = 源页处理结果；半页 = 处理后整页按实测中缝裁出的对应一半（独立缓存）。处理图未就绪时整页回原图顶上、半页按估计中缝先切临时半页（完成时擦除重切）；强制透明未就绪时不回原图（alpha 口径不对），返回未就绪由绘制层画占位。
 bool GetPageBitmap(int d, HBITMAP& outBmp, int& outW, int& outH) {
     int src = DispSrc(d);
     if (src < 0) return false;
@@ -1484,14 +1378,10 @@ void DoPipeDialog();
 void DoExportImages();
 
 // ---------- 状态栏 ----------
-// 分栏：0 页码 / 1 页名 / 2 模式信息 / 3 右下角图片读数（v1.6.2）。
-// 第 3 栏宽度按读数实测文本收窄、贴右边缘（右端留出尺寸握把位置），
-// 随状态栏实际宽度重算（创建/DPI 变更/每次布局时调用），读数样式与
-// 状态文字一致（同一状态栏控件缺省绘制）。
+// 分栏：0 页码 / 1 页名 / 2 模式信息 / 3 右下角图片读数。第 3 栏宽度按读数实测文本收窄、贴右边缘（右端留出尺寸握把位置），随状态栏实际宽度重算。
 int g_statusReadoutW = 0; // 第 3 栏读数文本实测宽（像素），0 = 未量到
 
-// 量第 3 栏读数文本宽（状态栏字体实测）：供 SetStatusParts 把第 3 栏
-// 收窄到刚好容下读数。
+// 量第 3 栏读数文本宽（状态栏字体实测），供 SetStatusParts 把第 3 栏收窄到刚好容下读数。
 int MeasureStatusReadout(const std::wstring& s) {
     if (s.empty() || !g_status) return 0;
     HFONT f = (HFONT)SendMessageW(g_status, WM_GETFONT, 0, 0);
@@ -1544,12 +1434,7 @@ void UpdateStatus() {
         if (g_rot != 0) info += L" · 旋转 " + std::to_wstring(g_rot * 90) + L"°";
         if (g_pipeOn) info += L" · 图像处理开"; // 全局处理开关的状态栏指示
         SendMessageW(g_status, SB_SETTEXTW, 2, reinterpret_cast<LPARAM>(info.c_str()));
-        // 右下角图片读数（v1.6.2）：首显页在全书完整图片序列
-        // （Book::pages，8 段全含）中的序号/总数 + 该页图原生像素尺寸。
-        // 尺寸走 ProbePageDimsRaw（源页原生口径：不经旋转/管线/缩放，
-        // PDF 为 MediaBox×150 DPI 的渲染目标尺寸，与渲染产物逐像素一致）。
-        // DPI 走 ProbePageDpiRaw（文件元数据；无元数据未知，读数显示横杠
-        // "-"，PDF 取 150）。
+        // 右下角图片读数：首显页在全书完整图片序列（Book::pages）中的序号/总数 + 该页图原生像素尺寸。尺寸走 ProbePageDimsRaw（源页原生口径，不经旋转/管线/缩放；PDF 为 MediaBox×150 DPI 的渲染目标尺寸）；DPI 走 ProbePageDpiRaw（无元数据未知，显示 "-"，PDF 取 150）。
         std::wstring readout;
         int fd = FirstShownPage(g_cur, total, DualLayout(), g_firstAlone);
         int src = DispSrc(fd);
@@ -1583,9 +1468,7 @@ void UpdateStatus() {
 // ---------- 布局引擎 ----------
 // 按当前显示模式把要展示的页排进内容坐标（未缩放），并算出缩放比。
 void RebuildLayout() {
-    // 连续模式锚点补偿：重排前先记下旧布局/旧缩放/旧滚动位置，重排后把
-    // 锚点页钉回原屏幕位置——页尺寸估计被实测修正、尺寸来源切换等引起
-    // 的行高变化不再让正在读的内容上下跳（补偿公式在 viewlogic，可测）。
+    // 连续模式锚点补偿：重排前记下旧布局/缩放/滚动位置，重排后把锚点页钉回原屏幕位置——尺寸估计被实测修正引起的行高变化不再让阅读内容上下跳（补偿公式在 viewlogic）。
     std::vector<AnchorPlaced> oldAnchor;
     double oldScale = g_scale;
     int oldScrollY = g_sy;
@@ -1608,9 +1491,7 @@ void RebuildLayout() {
     int total = DispCount();
     const int GAP = 12;
 
-    // 行模型：每行是阅读序的一组页（单页布局一行一页；双页布局一行一个
-    // 对开组，组序由 viewlogic 的 DualGroup* 给出）。翻页方式只排当前行；
-    // 连续方式把所有行纵向堆叠滚动——双页+连续即以对开页为行滚动。
+    // 行模型：每行是阅读序的一组页（单页布局一行一页；双页布局一行一个对开组，组序由 viewlogic 的 DualGroup* 给出）。翻页方式只排当前行；连续方式把所有行纵向堆叠滚动。
     std::vector<std::vector<int>> rows;
     if (DualLayout()) {
         if (ContScroll()) {
@@ -1706,8 +1587,7 @@ void RebuildLayout() {
         g_contentH = pl.h;
     }
 
-    // 缩放比与工具栏缩放组合框共用 viewlogic 的 ComputeZoomScale（同一口径，
-    // 含连续模式下适页/适高退化适宽、内容为空回 1.0）；夹取沿用 [0.02, 8.0]。
+    // 缩放比与工具栏缩放组合框共用 viewlogic 的 ComputeZoomScale（同一口径，含适系退化与空回 1.0）；夹取沿用 [0.02, 8.0]。
     double scale = ComputeZoomScale(static_cast<int>(g_zoom), ContScroll(), vw, vh,
                                     g_contentW, g_contentH, g_customScale);
     g_scale = std::clamp(scale, 0.02, 8.0);
@@ -1753,10 +1633,7 @@ void UpdateScrollbars() {
 }
 
 // ---------- 离屏后备缓冲（双缓冲） ----------
-// WM_PAINT 若直接往窗口 DC 画，屏幕会先出现整幅背景色、再逐页盖上内容，
-// 滚动时每步都把这个中间过程露给肉眼——即「一明一暗」的闪烁。改为全部
-// 绘制先落离屏位图、最后一次 BitBlt 上屏，屏幕上只出现完整帧。
-// 缓冲按客户区尺寸缓存复用，尺寸变了才重建。
+// 全部绘制先落离屏位图、最后一次 BitBlt 上屏，屏幕上只出现完整帧，避免中间过程露给肉眼造成闪烁。缓冲按客户区尺寸缓存复用，尺寸变了才重建。
 struct BackBuffer {
     HBITMAP bmp = nullptr;
     HGDIOBJ oldBmp = nullptr;
@@ -1791,8 +1668,7 @@ struct BackBuffer {
 static BackBuffer s_thumbBuf;
 static BackBuffer s_viewBuf;    // 视图当前帧缓冲
 static BackBuffer s_viewBufAlt; // 滚动平时时中转缓冲（与 s_viewBuf 乒乓交换）
-// s_viewBuf 是否持有一张完整帧、以及该帧对应的内容原点（ComputeOrigin 口径）。
-// 滚动平移后由 HandleScrollShift 维护；任何整帧失效（尺寸/布局/内容变化）清掉。
+// s_viewBuf 是否持有一张完整帧、以及该帧对应的内容原点（ComputeOrigin 口径）。滚动平移后由 HandleScrollShift 维护；任何整帧失效（尺寸/布局/内容变化）清掉。
 static bool s_frameValid = false;
 static int s_frameOx = 0, s_frameOy = 0;
 
@@ -1806,13 +1682,7 @@ void RefreshView() {
     SyncToolbarPageBox();
 }
 
-// 缓冲内容失效：页图缓存内容已变（管线处理图落地、PDF 异步渲染落地），
-// 但布局与原点没变时用。只调 InvalidateRect 是无效的——WM_PAINT 见
-// s_frameValid 为真会直接把后备缓冲的旧帧上屏、不重渲内容。v1.1.0 真机
-// 「淡带」根因正是于此：连续滚动中同一页的不同横条带在不同时刻分别按
-// 原图（未处理，发淡）与处理图（浓黑）绘进同一帧缓冲，结果应用时又只
-// 失效不标失效，混合帧被平移滚动一路带走、长期残留成一条笔直横带；
-// 必须先标帧失效，下一帧才走 RenderViewContent 整帧按当前缓存重绘。
+// 缓冲内容失效：页图缓存内容已变（处理图/PDF 渲染落地）但布局与原点没变时用。只调 InvalidateRect 无效——WM_PAINT 见 s_frameValid 为真会直接把旧帧上屏；必须先标帧失效，下一帧才整帧按当前缓存重绘，否则新旧条带混排的帧会被平移滚动带走、长期残留成横带（「淡带」）。
 void InvalidateViewContent() {
     s_frameValid = false;
     if (g_view) InvalidateRect(g_view, nullptr, FALSE);
@@ -1856,10 +1726,7 @@ void FillAlphaBackdrop(HDC dc, int x, int y, int w, int h, int bgMode) {
     DeleteObject(b);
 }
 
-// 把当前视图内容渲染进后备缓冲 buf（尺寸 cw×ch），只光栅化 clip 区。
-// 页图优先走已缩放缓存 BitBlt（见 GetScaledBitmap），1:1 时直拷源图，
-// 缓存生成失败才退回 HALFTONE StretchBlt。WM_PAINT 与滚动平移共用此路，
-// 保证任何一帧的内容都由同一套逻辑产出。
+// 把当前视图内容渲染进后备缓冲 buf（尺寸 cw×ch），只光栅化 clip 区。页图优先走已缩放缓存 BitBlt，1:1 时直拷源图，缓存生成失败才退回 HALFTONE StretchBlt。WM_PAINT 与滚动平移共用此路。
 void RenderViewContent(HDC buf, HDC refDc, int cw, int ch, const RECT& clip) {
     IntersectClipRect(buf, clip.left, clip.top, clip.right, clip.bottom);
     RECT rc{0, 0, cw, ch};
@@ -1934,20 +1801,7 @@ void RenderViewContent(HDC buf, HDC refDc, int cw, int ch, const RECT& clip) {
     SelectClipRgn(buf, nullptr); // 复位裁剪，调用方后续操作不受条带裁剪影响
 }
 
-// 滚动后的帧平移（连续滚动顺滑的关键）：滚动只是把已画好的内容平移时，
-// 在后备缓冲内部把上一帧 BitBlt 进中转缓冲的偏移位置（两个不同位图之间
-// 的拷贝，行为完全确定），只把新露出的条带用 RenderViewContent 补画，
-// 然后整窗失效——WM_PAINT 见缓冲已是当前原点的完整帧，只做一次 BitBlt
-// 上屏。每格的绘制成本＝条带面积，与窗口大小无关；平移是内存位图整块
-// 拷贝，无缩放参与。此前滚动走整窗失效，每格把全部可见页从全分辨率
-// 源图 HALFTONE 重缩放一遍，面积与帧时都白白贵了一个窗口量级。
-// 为什么不平移屏幕像素（ScrollWindowEx）：Wine 下实测它把像素带搬错位，
-// 且错位带不在失效区内、后续绘制永远修不回来（2026-12-04 冒烟实证：
-// 滚动数步后页面出现重复横带并长期残留）。缓冲内平移只用普通 BitBlt，
-// 在 Wine 与真机上行为一致、可验证。
-// oldOx/oldOy = 滚动前的内容原点（调用方在改 g_sx/g_sy 前用 ComputeOrigin 取）。
-// 平移量为 0（已到尽头）时画面无变化、直接返回；平移量不小于窗口尺寸或
-// 缓冲里没有完整旧帧时退回整窗失效＋下一帧全量渲染（仍走双缓冲＋不擦除）。
+// 滚动后的帧平移：滚动只是平移已画好的内容时，在后备缓冲内部把上一帧 BitBlt 进中转缓冲的偏移位置，只补画新露出的条带，然后整窗失效由 WM_PAINT 一次 BitBlt 上屏——每格成本 = 条带面积，与窗口大小无关。不用 ScrollWindowEx 平移屏幕像素：Wine 下实测它把像素带搬错位且错位带不在失效区内、永远修不回来；缓冲内 BitBlt 在 Wine 与真机行为一致。oldOx/oldOy = 滚动前的内容原点（调用方在改 g_sx/g_sy 前用 ComputeOrigin 取）。平移量为 0 时直接返回；不小于窗口尺寸或缓冲里没有完整旧帧时退回整窗失效 + 全量渲染。
 void HandleScrollShift(HWND hwnd, int oldOx, int oldOy) {
     g_lastScrollTick = GetTickCount(); // 滚动活动时刻（管线重排延后判定用）
     RECT rc;
@@ -1972,17 +1826,12 @@ void HandleScrollShift(HWND hwnd, int oldOx, int oldOy) {
                 HBRUSH bg = CreateSolidBrush(RGB(0x60, 0x60, 0x60));
                 FillRect(dstB, &rc, bg);
                 DeleteObject(bg);
-                // 内容在屏幕上的位移 = 原点位移 (ox-oldOx, oy-oldOy) = (-dx, -dy)：
-                // 向下滚动时 oy 变小、内容上移，新帧第 r 行 = 旧帧第 r+dy 行。
-                // （首版把目标/源偏移写反，平移方向整个颠倒，已由缓冲转储定位修正。）
+                // 内容在屏幕上的位移 = 原点位移 (ox-oldOx, oy-oldOy) = (-dx, -dy)：向下滚动时 oy 变小、内容上移，新帧第 r 行 = 旧帧第 r+dy 行。
                 int mx = -dx, my = -dy;
                 int amx = mx < 0 ? -mx : mx, amy = my < 0 ? -my : my;
                 BitBlt(dstB, mx > 0 ? mx : 0, my > 0 ? my : 0, cw - amx, ch - amy,
                        srcB, mx < 0 ? -mx : 0, my < 0 ? -my : 0, SRCCOPY);
-                // 新露出条带：单轴平移时是矩形一条；双轴（对角）平移时是
-                // L 形——整幅横条 + 余下竖条，两笔补齐。旧实现只补 L 的角
-                // 部小矩形，其余露出区留着底色，而 WM_PAINT 又把平移后的
-                // 缓冲当完整帧直接上屏，残缺会长期留在画面上（错位残帧）。
+                // 新露出条带：单轴平移时是矩形一条；双轴（对角）平移时是 L 形——整幅横条 + 余下竖条，两笔补齐（只补角部小矩形会让残缺长期留在画面上）。
                 if (mx != 0 && my != 0) {
                     RECT hStrip{0, my > 0 ? 0 : ch - amy, cw, my > 0 ? my : ch};
                     RenderViewContent(dstB, dc, cw, ch, hStrip);
@@ -2062,11 +1911,7 @@ void GoToPage(int idx) {
     PrefetchPipeWindow();
 }
 
-// 管线预取（v1.1.0）：以可见显示页为中心、按最近阅读方向偏置的窗口
-// （顺向 8 页 / 逆向 4 页，单位显示页）提前投递处理，页面进入视野前
-// 备好处理图，滚动中不再当面换图。投递优先序：可见页 -> 顺向 -> 逆向；
-// 队列里已出窗口的旧预取单顺手剪除（绘制投递的单永不剪）。跳页/翻页/
-// 滚动换页/一批结果落地时都会以新位置为中心重建本窗口。
+// 管线预取：以可见显示页为中心、按最近阅读方向偏置的窗口（顺向 8 页 / 逆向 4 页，单位显示页）提前投递处理。投递优先序：可见页 -> 顺向 -> 逆向；队列里已出窗口的旧预取单顺手剪除（绘制投递的单永不剪）。跳页/翻页/滚动换页/一批结果落地时都会重建本窗口。
 void PrefetchPipeWindow() {
     if (!PipeOn() || !g_book || !g_view || g_layout.empty()) return;
     RECT vrc;
@@ -2094,8 +1939,7 @@ void PrefetchPipeWindow() {
     std::vector<int> order;
     std::set<int> seenSrc;
     auto push = [&](int d) {
-        // 上限 10 个源页：投递要在 UI 线程解码源图（KickPipeJob 内），且源图
-        // 缓存只有 16 页——预取过量会反过来挤掉正在看的页、造成新的卡顿。
+        // 上限 10 个源页：投递要在 UI 线程解码源图，且源图缓存只有 16 页——预取过量会反过来挤掉正在看的页。
         if (order.size() >= 10) return;
         int s = DispSrc(d);
         if (s >= 0 && seenSrc.insert(s).second) order.push_back(s);
@@ -2173,7 +2017,7 @@ void SetRotation(int rotCW) {
     InvalidateThumbs();
 }
 
-// ---------- 对话框模板工具（内存模板，沿用第一块） ----------
+// ---------- 对话框模板工具（内存模板） ----------
 struct TemplateBuilder {
     std::vector<BYTE> b;
     void Align() { while (b.size() % 4) b.push_back(0); }
@@ -2204,15 +2048,8 @@ void BeginDlgTemplate(TemplateBuilder& t, const wchar_t* title, short cx, short 
     t.W(9); t.S(L"MS Shell Dlg");
 }
 
-// ---------- 弹窗居中（v1.4.2 通则：所有弹窗在主窗口所在屏正中央弹出） ----------
-// Judy 真机指出 v1.4.1 关于框贴在屏幕左上弹出，立通则：阅读器所有弹窗
-// 弹出时都要在屏幕正中央。定位依据：优先参考窗口（对话框的所有者 /
-// MessageBox 的父窗口），须可见且非最小化；不可用时退到主窗口；再不
-// 可用退主显示器。按依据窗口所在显示器的**工作区**（rcWork，不含任
-// 务栏）正中央计算，对话框大于工作区时钳回左上。只改位置，尺寸、内
-// 容与行为一律不动。接入面：自建对话框在 WM_INITDIALOG 首行调用
-// CenterDialog(hwnd)；MessageBox 无 WM_INITDIALOG 可挂，经 MsgBox()
-// 的 CBT 钩子接入；系统通用对话框（打开/另存/打印）经各自钩子接入。
+// ---------- 弹窗居中 ----------
+// 所有弹窗在主窗口所在屏正中央弹出。定位依据：优先参考窗口（对话框所有者 / MessageBox 父窗口，须可见且非最小化），不可用时退主窗口、再退主显示器；按依据窗口所在显示器的工作区（rcWork，不含任务栏）正中央计算，对话框大于工作区时钳回左上。只改位置。接入：自建对话框在 WM_INITDIALOG 首行调 CenterDialog(hwnd)；MessageBox 经 MsgBox() 的 CBT 钩子；系统通用对话框经各自钩子。
 void CenterDialog(HWND dlg, HWND refHint = nullptr) {
     HWND ref = refHint;
     if (!ref || !IsWindowVisible(ref) || IsIconic(ref))
@@ -2237,9 +2074,7 @@ void CenterDialog(HWND dlg, HWND refHint = nullptr) {
     SetWindowPos(dlg, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-// MessageBox 居中：系统消息框不发 WM_INITDIALOG，只能靠 CBT 钩子在
-// 窗口激活瞬间（HCBT_ACTIVATE，此时框体已定尺寸、尚未显示）居中，
-// 随即卸钩。钩子只活在一次 MsgBox 调用期间、限本线程。
+// MessageBox 居中：系统消息框不发 WM_INITDIALOG，只能靠 CBT 钩子在窗口激活瞬间（HCBT_ACTIVATE，此时框体已定尺寸、尚未显示）居中，随即卸钩。钩子只活在一次 MsgBox 调用期间、限本线程。
 HHOOK g_centerMsgHook = nullptr;
 HWND g_centerMsgRef = nullptr;
 LRESULT CALLBACK CenterMsgCbtProc(int code, WPARAM wp, LPARAM lp) {
@@ -2266,11 +2101,7 @@ int MsgBox(HWND parent, const wchar_t* text, const wchar_t* caption, UINT type) 
     return r;
 }
 
-// 系统通用对话框（打开/另存）居中：Explorer 式钩子收到 CDN_INITDONE
-// 时把钩子对话框的父窗口（即真正的通用对话框）居中，并投递一条自定
-// 义消息在初始化链走完后再校正一次——comdlg 在 INITDONE 之后仍可能
-// 按其保存/默认位置重布一次（Wine 实测初版只挂 INITDONE 被它盖掉），
-// 投递消息在模态循环开始后才派发，落点必在系统布位之后。
+// 系统通用对话框（打开/另存）居中：钩子收到 CDN_INITDONE 时把父窗口（真正的通用对话框）居中，并投递一条自定义消息在初始化链走完后再校正一次——comdlg 在 INITDONE 之后仍可能按其保存/默认位置重布一次。
 UINT_PTR CALLBACK CenterOfnHookProc(HWND hwnd, UINT msg, WPARAM, LPARAM lp) {
     if (msg == WM_NOTIFY) {
         auto* nm = reinterpret_cast<OFNOTIFYW*>(lp);
@@ -2284,9 +2115,7 @@ UINT_PTR CALLBACK CenterOfnHookProc(HWND hwnd, UINT msg, WPARAM, LPARAM lp) {
     return 0;
 }
 
-// 系统打印对话框居中：打印钩子收到 WM_INITDIALOG 时居中（hwnd 即对
-// 话框本体），同样投递一条延迟校正防系统在初始化后段重布；返回 0
-// 让系统继续默认初始化。
+// 系统打印对话框居中：打印钩子收到 WM_INITDIALOG 时居中，同样投递一条延迟校正防系统在初始化后段重布；返回 0 让系统继续默认初始化。
 UINT_PTR CALLBACK CenterPrintHookProc(HWND hwnd, UINT msg, WPARAM, LPARAM) {
     if (msg == WM_INITDIALOG) {
         CenterDialog(hwnd);
@@ -2304,7 +2133,7 @@ std::wstring g_inputLabel;
 INT_PTR CALLBACK InputDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             SetDlgItemTextW(hwnd, 1000, g_inputLabel.c_str());
             SetDlgItemTextW(hwnd, 1001, g_inputText.c_str());
@@ -2347,7 +2176,7 @@ bool g_pwdSave = false;
 INT_PTR CALLBACK PasswordDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             SetDlgItemTextW(hwnd, 1000, g_pwdLabel.c_str());
             SetFocus(GetDlgItem(hwnd, 1001));
@@ -2388,20 +2217,15 @@ bool PromptPassword(HWND parent, const std::wstring& label, std::wstring& outTex
     return true;
 }
 
-// ---------- 关于对话框（v1.4.1 PDFgear 式样，代 MessageBox；v1.4.2 补版权/邮箱行） ----------
-// 居中排版：大号程序图标（FolioZ，96px 档）→ 大字应用名 → 版本（取
-// kAppVersion 单一来源）→ 支持格式行 → 版权行 → 署名行 → 邮箱行 →
-// 底部居中蓝色实心「确定」按钮（自绘；Enter/Esc/点按均可关闭）。标
-// 题用大号字、不加粗（全程序不加粗口径针对常规控件；此框标题按
-// PDFgear 式样以字号取势）。度量走 Scale() 随 DPI；其余文本用统一
-// 雅黑 UI。弹出位置走 v1.4.2 居中通则（WM_INITDIALOG 首行 CenterDialog）。
+// ---------- 关于对话框 ----------
+// 居中排版：大号程序图标（96px 档）→ 大字应用名 → 版本（取 kAppVersion）→ 支持格式行 → 版权行 → 署名行 → 邮箱行 → 底部居中蓝色实心「确定」按钮（自绘；Enter/Esc/点按均可关闭）。标题用大号字、不加粗。度量走 Scale() 随 DPI；弹出走弹窗居中通则。
 HFONT g_aboutTitleFont = nullptr;
 HICON g_aboutIcon = nullptr;
 
 INT_PTR CALLBACK AboutDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_INITDIALOG: {
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             // 图标：从程序图标资源按 96px 档加载（app.ico 内含大档，
             // LoadImage 取最接近档缩放），静态控件按物理像素居中落位。
@@ -2511,17 +2335,7 @@ std::wstring AcpToWide(const std::string& s) {
 }
 
 // ---------- 目录树长标题换行 ----------
-// 长标题折成 2~3 行完整显示，短条目仍占 1 行。
-// TreeView 原生只画单行文本，长标题会被截断。做法：
-//   1) 树加 TVS_NONEVENHEIGHT（逐项变高 iIntegral 在真机上以此风格为准），
-//      再加 TVS_NOHSCROLL（折行后文本不再需要横向滚动）；
-//   2) 每项按当前树宽算折行数，写 TVITEMEX.iIntegral（行数；行高 = 树标准
-//      行高，DrawText 折行行距 = 字体行高，行数×标准行高恒装得下）；
-//   3) NM_CUSTOMDRAW 里 CDRF_SKIPDEFAULT 全项自绘：选中底色、连接虚线、
-//      chevron 折叠符号（手绘，首行居中）、折行文本（按字符宽度预先折行，
-//      逐行绘制；不用 DrawText 的 DT_WORDBREAK，见 TreeSplitLines）。
-// 宽度口径：文本区右端 = 客户区右端 - 纵向滚动条宽。滚动条是否出现不影
-// 响正确性：多留 17px 只会让个别标题早折一行，不会溢出到滚动条下。
+// 长标题折成 2~3 行完整显示，短条目仍占 1 行（TreeView 原生只画单行、长标题会被截断）。做法：树加 TVS_NONEVENHEIGHT（逐项变高以此风格为准）+ TVS_NOHSCROLL；每项按当前树宽算折行数写 TVITEMEX.iIntegral；NM_CUSTOMDRAW 里 CDRF_SKIPDEFAULT 全项自绘（折行文本不用 DrawText 的 DT_WORDBREAK，见 TreeSplitLines）。宽度口径：文本区右端 = 客户区右端 - 纵向滚动条宽，多留只会让个别标题早折一行，不会溢出。
 
 // 树字体单行高（tmHeight + tmExternalLeading），与 DrawText 折行行距同口径。
 int TreeTextLineHeight(HDC dc) {
@@ -2531,14 +2345,7 @@ int TreeTextLineHeight(HDC dc) {
     return h > 0 ? h : Scale(16);
 }
 
-// 按字符宽度贪心折行：每行装得下为止，超宽即断行（CJK 逐字断行）。
-// 不用 DrawText 的 DT_WORDBREAK——探针实测它对无空格 CJK 标题断行不可靠：
-// “一、特殊结构沉积物性肾病（568）”单行宽 189px，在 161px 宽内仍量成
-// 1 行（超长“词”不断行），标题尾部随之被截断；“四、肾小动脉特殊结构
-// 沉积物（573）”在 180px 宽内同样量成 1 行。改用 GetTextExtentExPointW
-// 按字符累加，量绘同一口径。断行不在括号组内：若本行含未闭合的开括号，
-// 把断点退到该括号之前（页码“（568）”不断开；括号组本身超宽时下一行
-// 仍按宽度断行，不会死循环）。返回行数；outLines 非空时输出各行文本。
+// 按字符宽度贪心折行：每行装得下为止，超宽即断行（CJK 逐字断行）。不用 DrawText 的 DT_WORDBREAK——它对无空格 CJK 标题断行不可靠（超长「词」不断行、标题尾部被截断）；改用 GetTextExtentExPointW 按字符累加，量绘同一口径。断行不在括号组内：本行含未闭合的开括号时把断点退到该括号之前（页码不断开；括号组本身超宽时下一行仍按宽度断，不会死循环）。返回行数；outLines 非空时输出各行文本。
 int TreeSplitLines(HDC dc, const std::wstring& text, int availW,
                    std::vector<std::wstring>* outLines) {
     std::vector<std::wstring> lines;
@@ -2576,9 +2383,7 @@ int TreeSplitLines(HDC dc, const std::wstring& text, int availW,
     return static_cast<int>(lines.size());
 }
 
-// 某项文本区可用宽：客户区宽 - 文本左偏移 - 右边距 - 纵向滚动条宽。
-// 文本左偏移优先用实测 rect（可见项），收起的子树取不到时按缩进推算
-// （TVS_LINESATROOT 下文本偏移 = indent × (depth + 1)，与系统一致）。
+// 某项文本区可用宽：客户区宽 - 文本左偏移 - 右边距 - 纵向滚动条宽。文本左偏移优先用实测 rect（可见项），取不到时按缩进推算（TVS_LINESATROOT 下文本偏移 = indent × (depth + 1)，与系统一致）。
 int TreeItemTextAvailW(HTREEITEM item, int depth, int clientW) {
     int textX = -1;
     RECT tr{};
@@ -2612,8 +2417,7 @@ void TreeApplyWrapH(HDC dc, int clientW, HTREEITEM item, int depth) {
     }
 }
 
-// 全树重算折行（宽度/字体变化、建树后调用）。行数只与宽度、字体有关，
-// 展开/收起不影响，收起的项已按当前宽度算好，展开时直接生效。
+// 全树重算折行（宽度/字体变化、建树后调用）。行数只与宽度、字体有关，展开/收起不影响，收起的项已按当前宽度算好。
 void TreeApplyWrap() {
     if (!g_tree || !g_book) return;
     RECT cr{};
@@ -2645,13 +2449,7 @@ void TreeApplyWrapIfNeeded() {
     TreeApplyWrap();
 }
 
-// 目录树自绘（NM_CUSTOMDRAW，CDDS_ITEMPREPAINT 里全项自绘，返回
-// CDRF_SKIPDEFAULT）：选中底色、连接虚线、chevron 折叠符号、折行文本（预先按字符
-// 宽度折行，逐行绘制）。
-// 连接线与 chevron 的位置口径与系统一致（见 Wine comctl32 treeview.c
-// 的 TREEVIEW_DrawItemLines），只是纵向中心从“整行居中”改为“首行
-// 居中”；命中测试本就是按列（x）判定，
-// 按钮纵向位置不影响点击展开/收起。
+// 目录树自绘（NM_CUSTOMDRAW，CDDS_ITEMPREPAINT 里全项自绘，返回 CDRF_SKIPDEFAULT）：选中底色、连接虚线、chevron 折叠符号、折行文本。连接线与 chevron 的位置口径与系统一致，只是纵向中心从「整行居中」改为「首行居中」；命中测试按列（x）判定，按钮纵向位置不影响点击展开/收起。
 LRESULT TreeDrawItem(LPNMTVCUSTOMDRAW cd) {
     HWND tree = g_tree;
     HDC hdc = cd->nmcd.hdc;
@@ -2730,20 +2528,12 @@ LRESULT TreeDrawItem(LPNMTVCUSTOMDRAW cd) {
         MoveToEx(hdc, centerx, rc.top, nullptr);
         LineTo(hdc, centerx, centery);
     }
-    // 纵向：下半段（有后兄弟，或有已展开的子项时从中心画到行底）。
-    // v3.1.4 修：旧条件只看后兄弟——末子/独生子即使展开有子项，下半段
-    // 也不画，竖线在其符号正下方就断了（v3.1.3 真机截图红箭头所指）。
+    // 纵向：下半段（有后兄弟，或有已展开的子项时从中心画到行底）。只看后兄弟是错的：末子/独生子展开有子项时下半段不画，竖线会在其符号正下方断掉。
     if (next || (tv.cChildren && (tv.state & TVIS_EXPANDED))) {
         MoveToEx(hdc, centerx, centery, nullptr);
         LineTo(hdc, centerx, rc.bottom + 1);
     }
-    // 祖先链纵向线：每个祖先在其中心 x 处画竖线；画的条件看“祖先的那
-    // 个孩子（当前行所在分支）”——该孩子还有后兄弟时，竖线贯穿整行
-    // （子树在本行之下还有内容）；该孩子是末子且当前行就是它时，竖线
-    // 只画到本行中心（线在这里拐进该孩子）；该孩子是末子且当前行在
-    // 其子树之下时，不画（线已在该孩子中心处结束）。
-    // （旧条件“祖先本身有后兄弟”是错的：祖先是独生子/末子但子树展开
-    // 时，本行之下仍有同子树内容，竖线会整段断开——v3.1.3 真机截图所见。）
+    // 祖先链纵向线：每个祖先在其中心 x 处画竖线；画的条件看「祖先在当前行所在分支上的那个孩子」——该孩子还有后兄弟时竖线贯穿整行；该孩子是末子且当前行就是它时只画到本行中心；该孩子是末子且当前行在其子树之下时不画。
     HTREEITEM childOnPath = hItem;
     int ancLevel = level - 1;
     for (HTREEITEM anc = parent; anc; anc = TreeView_GetParent(tree, anc), --ancLevel) {
@@ -2758,20 +2548,10 @@ LRESULT TreeDrawItem(LPNMTVCUSTOMDRAW cd) {
         }
         childOnPath = anc;
     }
-    // 折叠符号：有子项才画，纵向居于首行。纯 chevron 线条，不要外框：
-    // 展开画 ∨（左上 → 底中 → 右上），折叠画 >（左上 → 右中 → 左下）。
-    // 主题 TVP_GLYPH 自带方框，不用；无主题回退的 Rectangle 也去掉。
-    // 两条路径统一手绘笔画，颜色取文本色，1px 粗细。
+    // 折叠符号：有子项才画，纵向居于首行。纯 chevron 线条手绘，不要外框：展开画 ∨（左上 → 底中 → 右上），折叠画 >（左上 → 右中 → 左下）。主题 TVP_GLYPH 自带方框、不用；两条路径统一手绘，颜色取文本色，1px 粗细。
     if (tv.cChildren) {
         bool expanded = (tv.state & TVIS_EXPANDED) != 0;
-        // v3.1.4：箭头放大——v3.1.3 的臂半长只有约 5px、纵向半高约 2.5px，
-        // 真机上又小又扁几乎看不清。尺寸按“首行可视高度”算：实测
-        // TreeView_GetItemHeight 返回的是基准行高（96 DPI 下约 17px），
-        // 而每行实际可视高度（含边距）约 20px；按基准行高算半长只有
-        // 5px、∨ 仍偏窄。水平半长 h = max(7, 首行高*0.40)，纵向半高
-        // v = max(6, 首行高*0.35)，∨ 夹角接近 90°、不再扁平；尺寸随
-        // 行高缩放（96 DPI、首行高 17px 时约 14px 宽 × 12px 高）。
-        // 上限：半长不得碰到文字（不超过缩进一半减 1）。
+        // 箭头尺寸按首行可视高度算：TreeView_GetItemHeight 是基准行高（96 DPI 下约 17px），实际可视行高约 20px。水平半长 h = max(7, 首行高*0.40)，纵向半高 v = max(6, 首行高*0.35)，∨ 夹角接近 90°；尺寸随行高缩放。上限：半长不超过缩进一半减 1（不得碰到文字）。
         int lineVisH = (rc.bottom - rc.top) / std::max(1, (int)wrapLines.size());
         if (lineVisH <= 0) lineVisH = lineH;
         int half = std::max(7, lineVisH * 40 / 100);
@@ -2832,9 +2612,7 @@ void ExpandTree(HTREEITEM item, bool expand) { ExpandTreeH(g_tree, item, expand)
 void BuildTree() {
     TreeView_DeleteAllItems(g_tree);
     if (!g_book) return;
-    // v1.6.6：按段结构在 dat 条目之前合成「封面/书名/版权/前言/目录」
-    // 前置条目（dat 本身不含；纯显示，不入 g_book->toc、绝不写回 dat）。
-    // lParam 用负数编码 -(seg+1) 与 dat 条目下标（>=0）区分；不带页码后缀。
+    // 按段结构在 dat 条目之前合成「封面/书名/版权/前言/目录」前置条目（dat 本身不含；纯显示，不入 g_book->toc、绝不写回 dat）。lParam 用负数编码 -(seg+1) 与 dat 条目下标（>=0）区分；不带页码后缀。
     if (g_book->hasContentsDat) {
         std::set<std::wstring> topTitles;
         for (const auto& e : g_book->toc)
@@ -2891,7 +2669,7 @@ void EnsureThumbMetrics() {
     if (static_cast<int>(g_thumbItemH.size()) == DispCount()) return;
     g_thumbItemH.assign(static_cast<size_t>(DispCount()), 0);
     g_thumbTotalH = 0;
-    const int tw = Scale(kThumbW); // 缩略图宽按当前 DPI（v1.2.0）
+    const int tw = Scale(kThumbW); // 缩略图宽按当前 DPI
     for (size_t i = 0; i < static_cast<size_t>(DispCount()); ++i) {
         int w = 0, h = 0;
         int ih = Scale(140);
@@ -2982,7 +2760,6 @@ void InvalidateThumbs() {
     if (g_thumbs && IsWindowVisible(g_thumbs)) InvalidateRect(g_thumbs, nullptr, FALSE);
 }
 
-// （离屏后备缓冲 BackBuffer 的定义已前移到 RefreshView 之前，视图滚动平移也要用。）
 
 LRESULT CALLBACK ThumbsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -2993,8 +2770,7 @@ LRESULT CALLBACK ThumbsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(hwnd, &rc);
             int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
             if (cw > 0 && ch > 0) {
-                // 双缓冲（同 ViewProc）：全部绘制先落离屏缓冲，最后一次 BitBlt
-                // 上屏，避免直绘时底色与条目分步出现在屏幕上（滚动闪烁）。
+                // 双缓冲（同 ViewProc）：全部绘制先落离屏缓冲，最后一次 BitBlt 上屏，避免直绘时底色与条目分步出现（滚动闪烁）。
                 HDC buf = s_thumbBuf.Begin(dc, cw, ch);
                 if (buf) {
                     IntersectClipRect(buf, ps.rcPaint.left, ps.rcPaint.top,
@@ -3092,9 +2868,7 @@ LRESULT CALLBACK ThumbsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 default: break;
             }
             UpdateThumbScrollbar();
-            // 缩略图条目都是缓存小图 BitBlt＋文字，全量重绘便宜且确定，不做
-            // 平移优化（屏幕像素平移 ScrollWindowEx 在 Wine 下会搬错位，见
-            // HandleScrollShift 的注释；主视图的平移是在缓冲内部做的）。
+            // 缩略图条目都是缓存小图 BitBlt + 文字，全量重绘便宜且确定，不做平移优化（屏幕像素平移 ScrollWindowEx 在 Wine 下会搬错位，见 HandleScrollShift；主视图的平移是在缓冲内部做的）。
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -3139,8 +2913,7 @@ void RefreshBookmarkList() {
     auto indices = BookmarkIndicesForBook(g_bookmarks, g_bookPath);
     for (size_t gi : indices) {
         const BookmarkItem& bm = g_bookmarks[gi];
-        // v1.6.2 根治（同 FillManageList）：不用定长缓冲 swprintf_s 拼书签
-        // 标签，避免真机 UCRT 约束违反处理与 Wine 分歧的一类风险。
+        // 不用定长缓冲 swprintf_s 拼书签标签：真机 UCRT 对超长截断的约束违反会走无效参数处理直至进程终止，与 Wine 行为分歧。
         std::wstring name = bm.name;
         if (name.size() > 200) name = name.substr(0, 200) + L"…";
         std::wstring label = name + L"（第 " + std::to_wstring(bm.page + 1) + L" 页）";
@@ -3150,8 +2923,7 @@ void RefreshBookmarkList() {
     }
 }
 
-// INI 持久化失败提示（定义在 SaveAllState 前；此处前向声明供靠前的
-// 调用点使用，v1.6.4 B1）。
+// INI 持久化失败提示（定义在 SaveAllState 前；此处前向声明供靠前的调用点使用）。
 void PersistWarn(bool ok);
 
 LRESULT CALLBACK BmListSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
@@ -3169,8 +2941,7 @@ LRESULT CALLBACK BmListSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// 页码输入框子类：回车 = 跳转，Esc = 还原并把焦点还给视图。聚焦时
-// 把显示串「N /总」还原为纯页码并全选（键入即覆盖，提交口径不变）。
+// 页码输入框子类：回车 = 跳转，Esc = 还原并把焦点还给视图。聚焦时把显示串「N /总」还原为纯页码并全选（键入即覆盖，提交口径不变）。
 LRESULT CALLBACK PageEditSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     if (msg == WM_SETFOCUS) {
         LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
@@ -3194,14 +2965,9 @@ LRESULT CALLBACK PageEditSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT
 }
 
 // ---------- 工具栏缩放组合框（Acrobat 式：嵌在缩小/放大两枚放大镜之间） ----------
-// 常态显示当前有效倍数（适系模式显示按窗口算出的有效值，不显示模式名）；
-// 下拉 = 预设档（%）+ 模式项（走既有菜单命令）；可键入数字回车提交。
+// 常态显示当前有效倍数（适系模式显示按窗口算出的有效值，不显示模式名）；下拉 = 预设档（%）+ 模式项（走既有菜单命令）；可键入数字回车提交。
 #ifdef UVZ_ZOOM_PROBE
-// 【调试专用探针，不进正式产物】缩放框选区状态采样：焦点归属 + 编辑部
-// EM_GETSEL + 组合框可见性 + 文本，写 exe 同目录 zoomprobe.log。配合
-// MainProc 的 100 ms 变化采样定时器（状态一变就落盘）抓「选区被置上」
-// 的确切时刻与前因；生命周期打点标出各阶段状态。v1.4.1 第三次处理
-// 蓝选区问题时用它定案，禁止再凭推测修。
+// 缩放框选区状态采样：焦点归属 + 编辑部 EM_GETSEL + 组合框可见性 + 文本，写 exe 同目录 zoomprobe.log；配合 MainProc 的 100 ms 变化采样定时器抓「选区被置上」的确切时刻与前因。
 static FILE* g_probeLog = nullptr;
 static void ZoomProbeSample(const char* tag) {
     if (!g_probeLog) {
@@ -3252,10 +3018,7 @@ void SyncZoomCombo() {
 #ifdef UVZ_ZOOM_PROBE
         ZoomProbeSample("SyncZoom after SetText");
 #endif
-        // 程序同步文本会把编辑区置成全选——同步后先清掉选区（光标置
-        // 末尾）。这只管同步时刻；事后由焦点到达引发的全选（启动指派/
-        // 模态框关闭后焦点恢复）由 ZoomEditSubProc 的焦点复查兜底根治
-        // （v1.3.0）。用户点进去编辑时上方守卫已先行返回，不受影响。
+        // 程序同步文本会把编辑区置成全选——同步后先清掉选区（光标置末尾）。这只管同步时刻；事后由焦点到达引发的全选（启动指派/模态框关闭后焦点恢复）由 ZoomEditSubProc 的焦点复查兜底（用户点进去编辑时上方守卫已先行返回，不受影响）。
         if (g_zoomEdit) {
             int len = static_cast<int>(wcslen(buf));
             SendMessageW(g_zoomEdit, EM_SETSEL, len, len);
@@ -3266,8 +3029,7 @@ void SyncZoomCombo() {
     }
 }
 
-// 预设档/键入百分比的提交落点（与自定义缩放对话框同一口径）：
-// 切自定义模式 + scale = pct/100（ZoomScaleForPct 内夹到 25–400）。
+// 预设档/键入百分比的提交落点（与自定义缩放对话框同一口径）：切自定义模式 + scale = pct/100（ZoomScaleForPct 内夹到 25–400）。
 void ApplyZoomPct(int pct) {
     g_zoom = ZoomMode::Custom;
     g_customScale = ZoomScaleForPct(pct);
@@ -3283,22 +3045,11 @@ void CommitZoomComboEdit() {
     if (ParseZoomPctInput(buf, pct)) ApplyZoomPct(pct);
     SetFocus(g_view);
     SyncZoomCombo(); // 合法：规整回「N%」；非法：恢复当前有效值
-    ExitZoomInteract(); // 提交后回显示态（v1.4.1）
+    ExitZoomInteract(); // 提交后回显示态
 }
 
-// ---------- 缩放框兜底形态（v1.4.1）：自绘只读显示 + 按需亮出真组合框 ----------
-// 证据链（smoke-v141 探针存档）：全程序唯一会动缩放组合框选区的应用
-// 调用是 SyncZoomCombo 的清选区；Wine 下独立语义探针 + 真应用全生命
-// 周期采样（创建/显示/激活/关于框/开书/翻页/改尺寸）选区恒为空——
-// Wine 的 comctl 不实现真机 comctl32 的内部置选区行为，而真机上
-// v1.2.0（同步清）、v1.3.0（焦点延迟清）两版外部修法都未守住。故走
-// 机制无关兜底：常态是自绘只读显示（无编辑部、无选区概念），真组合
-// 框只在用户点击进入编辑/下拉期间亮出，提交/取消/失焦立即收起。
-// 状态机见 viewlogic::ZoomBoxTransition；不变量 = Display 态组合框
-// 必隐藏。用户口径逐项对齐旧行为：点入全选可键入覆盖（编辑态即原
-// 组合框）、回车提交（ParseZoomPctInput 夹 25–400）、Esc 恢复、
-// 下拉预设/模式项、适系模式显示有效百分比（显示文本 = SyncZoomCombo
-// 的有效值，与旧回显同一来源）。
+// ---------- 缩放框兜底形态：自绘只读显示 + 按需亮出真组合框 ----------
+// 真机 comctl32 会内部置选区，Wine 不复现，外部清选区修法（同步清/焦点延迟清）在真机都未守住。故走机制无关兜底：常态是自绘只读显示（无编辑部、无选区概念），真组合框只在用户点击进入编辑/下拉期间亮出，提交/取消/失焦立即收起。状态机见 viewlogic::ZoomBoxTransition；不变量 = Display 态组合框必隐藏。行为对齐旧口径：点入全选可键入覆盖、回车提交（夹 25–400）、Esc 恢复、下拉预设/模式项、适系模式显示有效百分比。
 void EnterZoomInteract(ZoomBoxEvent ev) {
     if (!g_zoomCombo) return;
     g_zoomState = ZoomBoxTransition(g_zoomState, ev);
@@ -3319,17 +3070,14 @@ void ExitZoomInteract() {
     g_zoomState = ZoomBoxState::Display;
     ShowWindow(g_zoomCombo, SW_HIDE);
     if (g_zoomDisp) ShowWindow(g_zoomDisp, SW_SHOW);
-    // 回显示态时焦点必已离开编辑部（提交/取消先行移焦、失焦路径焦点
-    // 已走），SyncZoomCombo 的清选区在此生效；组合框随即隐藏，此后
-    // 没有任何路径能再把选区显示出来。
+    // 回显示态时焦点必已离开编辑部（提交/取消先行移焦、失焦路径焦点已走），SyncZoomCombo 的清选区在此生效；组合框随即隐藏，此后没有任何路径能再把选区显示出来。
     SyncZoomCombo();
 #ifdef UVZ_ZOOM_PROBE
     ZoomProbeSample("ExitZoomInteract");
 #endif
 }
 
-// 显示态控件（子类化静态控件，与页码单元同一视觉语言：扁平 1px
-// 边框、白底、左文本右箭头）。禁用时灰字浅底，与组合框禁用观感一致。
+// 显示态控件（子类化静态控件，与页码单元同一视觉语言：扁平 1px 边框、白底、左文本右箭头）。禁用时灰字浅底，与组合框禁用观感一致。
 LRESULT CALLBACK ZoomDispProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     if (msg == WM_ERASEBKGND) return 1;
     if (msg == WM_PAINT) {
@@ -3382,12 +3130,7 @@ LRESULT CALLBACK ZoomDispProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// 组合框编辑子窗子类：回车 = 提交，Esc = 还原并把焦点还给视图
-// （与页码输入框 PageEditSubProc 同一口径，别让焦点滞留挡住翻页键）。
-// 页码单元外框（v1.4.1）：一个扁平 1px 边
-// 框的紧凑单框，白底；框内由无边框页码编辑控件满幅盖住，文本是
-// 「当前页 /总页数」同字同色一串（斜杠前一空格、后不留空格，如
-// 「2 /417」）——不再分「页码编辑＋灰字总数」两段。
+// 组合框编辑子窗子类：回车 = 提交，Esc = 还原并把焦点还给视图（别让焦点滞留挡住翻页键）。页码单元外框：扁平 1px 边框的紧凑单框、白底，框内由无边框页码编辑控件满幅盖住，文本是「当前页 /总页数」同字同色一串（斜杠前一空格、后不留空格，如「2 /417」），不再分两段。
 LRESULT CALLBACK PageUnitProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     if (msg == WM_ERASEBKGND) return 1; // 背景由 WM_PAINT 整幅绘出
     if (msg == WM_PAINT) {
@@ -3405,17 +3148,7 @@ LRESULT CALLBACK PageUnitProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// 焦点选区根治（v1.3.0，真机复验 v1.2.0 失败后重做）：组合框在编辑部
-// 获得焦点时由类自身自动全选文本，而焦点可由程序性路径到达——启动时
-// 系统指派、模态框（MessageBox 等）关闭后的焦点恢复——这些都发生在
-// SyncZoomCombo 同步清选区「之后」，旧修法拦不住。审计结论：全程序无
-// 任何 SetFocus 指向组合框/编辑部（焦点只显式给视图与各对话框控件），
-// 主窗口消息循环无 IsDialogMessage、组合框无 WS_TABSTOP，Tab 进不来；
-// 焦点到达编辑部只剩「用户点入」与「系统指派/恢复」两类。处置：子类在
-// WM_SETFOCUS 默认处理走完后 PostMessage 延迟复查（等组合框自身的
-// 全选动作落地），复查时焦点仍在编辑部且本轮焦点内用户未曾交互，才
-// 清选区；用户点入时鼠标按下/按键会先置交互标志，全选保留（点入即可
-// 键入覆盖，Acrobat 口径）。判据在 viewlogic::ZoomFocusClearSel。
+// 焦点选区处理：组合框在编辑部获得焦点时由类自身自动全选文本，而焦点可由程序性路径到达——启动时系统指派、模态框关闭后的焦点恢复——都发生在 SyncZoomCombo 同步清选区「之后」，同步修法拦不住。全程序无任何 SetFocus 指向组合框/编辑部，主窗口消息循环无 IsDialogMessage、组合框无 WS_TABSTOP，焦点到达只剩「用户点入」与「系统指派/恢复」两类。处置：子类在 WM_SETFOCUS 默认处理走完后 PostMessage 延迟复查（等类自身的全选落地），复查时焦点仍在编辑部且本轮焦点内用户未曾交互才清选区；用户点入时鼠标/按键先置交互标志，全选保留（点入即可键入覆盖）。判据在 viewlogic::ZoomFocusClearSel。
 const UINT WM_ZOOMEDIT_FOCUSFIX = WM_APP + 23;
 bool g_zoomEditTouched = false; // 本轮焦点内编辑部收到过用户交互
 
@@ -3471,17 +3204,14 @@ LRESULT CALLBACK ZoomEditSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
         SyncZoomCombo();
         SetFocus(g_view);
-        ExitZoomInteract(); // 取消后回显示态（v1.4.1）
+        ExitZoomInteract(); // 取消后回显示态
         return 0;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// ---------- 工具栏图标（第三轮生产方式：离线矢量稿 → 高清渲染 → 高质量
-// 缩放的位图资源，不再运行时用 GDI+ 图元绘制。稿源 src/icons/*.svg，
-// 管线 render_icons.cjs + downscale.py，产物 src/icons_png/tb{NN}_{档}.png
-// 以 RCDATA 嵌入；资源 ID = 300 + 档位序（16→0、24→1、32→2）*TI_COUNT + 图标序。
-// 左/右旋为一对（原单钮 TI_ROTATE 拆分，居原旋转位、相邻排列）。 ----------
+// ---------- 工具栏图标 ----------
+// 离线矢量稿 → 高清渲染 → 高质量缩放的位图资源，不再运行时用 GDI+ 图元绘制。稿源 src/icons/*.svg，管线 render_icons.cjs + downscale.py，产物 src/icons_png/tb{NN}_{档}.png 以 RCDATA 嵌入；资源 ID = 300 + 档位序（16→0、24→1、32→2）*TI_COUNT + 图标序。左/右旋为一对（居原旋转位、相邻排列）。
 enum TbIcon {
     TI_OPEN = 0, TI_CLOSE, TI_FIRST, TI_PREV, TI_NEXT, TI_LAST,
     TI_ZOOMIN, TI_ZOOMOUT, TI_FITPAGE, TI_ROT_LEFT, TI_ROT_RIGHT,
@@ -3518,9 +3248,7 @@ static HBITMAP LoadTbIconBitmap(int sizeIdx, int kind) {
     return hbmp;
 }
 
-// 按目标物理尺寸取图标（高 DPI 选档口径）：资源只有 16/24/32 三档原图，
-// 选不小于目标的最小档经 GDI+ 高质量双三次降采样（宁可降采样大图，
-// 不许把小图拉大）；目标大于 32 时只能用 32 档上采（资源上限）。
+// 按目标物理尺寸取图标：资源只有 16/24/32 三档原图，选不小于目标的最小档经 GDI+ 高质量双三次降采样（宁可降采样大图，不许把小图拉大）；目标大于 32 时只能用 32 档上采（资源上限）。
 static HBITMAP LoadTbIconBitmapSized(int kind, int targetPx) {
     const int tier = targetPx <= 16 ? 16 : targetPx <= 24 ? 24 : 32;
     const int tierIdx = tier == 16 ? 0 : tier == 32 ? 2 : 1;
@@ -3541,8 +3269,7 @@ static HBITMAP LoadTbIconBitmapSized(int kind, int targetPx) {
     return hbmp;
 }
 
-// logicalSize = 用户选定档（16/24/32 逻辑像素）；图列表按当前 DPI 的
-// 物理尺寸建（Scale 换算），DPI 变化时由 WM_DPICHANGED 整表销毁重建。
+// logicalSize = 用户选定档（16/24/32 逻辑像素）；图列表按当前 DPI 的物理尺寸建（Scale 换算），DPI 变化时由 WM_DPICHANGED 整表销毁重建。
 HIMAGELIST BuildIconList(int logicalSize) {
     const int phys = Scale(logicalSize);
     HIMAGELIST list = ImageList_Create(phys, phys, ILC_COLOR32, TI_COUNT, 0);
@@ -3607,9 +3334,7 @@ void BuildToolbar() {
                                 0, 0, 0, 0, g_main, reinterpret_cast<HMENU>(950), g_inst, nullptr);
     SendMessageW(g_toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
     struct Btn { int icon; int cmd; BYTE style; };
-    // 工具栏排列顺序：文件 → 目录窗 → 圆形翻页钮 → 显示模式（叠页/双页/单页/适合）
-    // → 缩放（先缩小后放大，中间是缩放下拉） → 旋转 → 转 PDF / 体检。
-    // 只含已实现功能；打印/OCR/图像处理等未实现项不占位。
+    // 工具栏排列顺序：文件 → 目录窗 → 圆形翻页钮 → 显示模式 → 缩放（先缩小后放大，中间是缩放下拉） → 旋转 → 转 PDF / 体检。只含已实现功能，未实现项不占位。
     const Btn btns[] = {
         {TI_OPEN, IDM_OPEN, BTNS_BUTTON},
         {TI_CLOSE, IDM_CLOSE, BTNS_BUTTON},
@@ -3627,10 +3352,7 @@ void BuildToolbar() {
         {TI_FITPAGE, IDM_FITPAGE, BTNS_BUTTON},
         {-1, 0, BTNS_SEP},
         {TI_ZOOMOUT, IDM_ZOOMOUT, BTNS_BUTTON},
-        // 缩放组合框占位（常驻，宽度由 PositionZoomCombo 维护）。样式用
-        // BTNS_BUTTON 而非 BTNS_SEP：分隔符样式会在槽位处再画一条竖线，
-        // 与前面的组分隔线凑成双线（真机观感反馈）；按钮样式的禁用空位
-        // 只占位、不绘制，缩放簇（缩小/框/放大）内里不再有线。
+        // 缩放组合框占位（常驻，宽度由 PositionZoomCombo 维护）。样式用 BTNS_BUTTON 而非 BTNS_SEP：分隔符样式会在槽位处再画一条竖线，与前面的组分隔线凑成双线；按钮样式的禁用空位只占位、不绘制，缩放簇内里不再有线。
         {-1, IDT_ZOOMCOMBO, BTNS_BUTTON},
         {TI_ZOOMIN, IDM_ZOOMIN, BTNS_BUTTON},
         {-1, 0, BTNS_SEP},
@@ -3666,9 +3388,7 @@ void BuildToolbar() {
     }
     SetToolbarIconSize(g_set.toolbarIconSize);
 
-    // 中部：缩放组合框（嵌在缩小/放大之间，占位分隔符预留了位置，
-    // 实际坐标由 PositionZoomCombo 按占位矩形对齐）。列表 = 预设档
-    // （itemData = 百分比）在前、模式项（itemData = 负数编码）在后。
+    // 中部：缩放组合框（嵌在缩小/放大之间，占位分隔符预留了位置，实际坐标由 PositionZoomCombo 按占位矩形对齐）。列表 = 预设档（itemData = 百分比）在前、模式项（itemData = 负数编码）在后。
     g_zoomCombo = CreateWindowExW(0, WC_COMBOBOXW, nullptr,
                                   WS_CHILD | WS_VISIBLE | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
                                   0, 0, 70, 240, g_toolbar, reinterpret_cast<HMENU>(IDT_ZOOMCOMBO),
@@ -3691,8 +3411,7 @@ void BuildToolbar() {
         }
     }
 
-    // 缩放显示态（v1.4.1）：与组合框同槽位的自绘只读控件。常态它
-    // 可见、组合框隐藏；仅编辑/下拉期间反过来。工具栏重建即回显示态。
+    // 缩放显示态：与组合框同槽位的自绘只读控件。常态它可见、组合框隐藏；仅编辑/下拉期间反过来。工具栏重建即回显示态。
     g_zoomState = ZoomBoxState::Display;
     g_zoomDisp = CreateWindowExW(0, WC_STATICW, nullptr,
                                  WS_CHILD | WS_VISIBLE | SS_NOTIFY,
@@ -3734,9 +3453,7 @@ void BuildToolbar() {
     SyncZoomCombo();
 }
 
-// 工具栏按钮区右界（工具栏客户坐标）：末钮右界。取不到（工具栏未建/
-// 尚无按钮）时用保守估计（24 档全钮量级），供最小窗口宽度与段下拉
-// 缩窄共用。
+// 工具栏按钮区右界（工具栏客户坐标）：末钮右界。取不到（工具栏未建/尚无按钮）时用保守估计（24 档全钮量级），供最小窗口宽度与段下拉缩窄共用。
 static int ToolbarButtonsRight() {
     if (g_toolbar) {
         int n = static_cast<int>(SendMessageW(g_toolbar, TB_BUTTONCOUNT, 0, 0));
@@ -3759,8 +3476,7 @@ void PositionToolbarRightControls() {
     RECT tr;
     GetClientRect(g_toolbar, &tr);
     int W = tr.right - tr.left, H = tr.bottom - tr.top;
-    // 右侧控件统一 23px 高（与缩放组合框同一带高），纵向居中于工具栏；
-    // 全部度量按当前 DPI 缩放（v1.2.0 高 DPI）。
+    // 右侧控件统一 23px 高（与缩放组合框同一带高），纵向居中于工具栏；全部度量按当前 DPI 缩放。
     const int ctlH = Scale(23);
     int y = std::max(1, (H - ctlH) / 2);
     int x = W - Scale(48) - Scale(6);
@@ -3769,10 +3485,7 @@ void PositionToolbarRightControls() {
     MoveWindow(g_pageUnit, x, y, Scale(kPageUnitW96), ctlH, TRUE);
     MoveWindow(g_pageEdit, x + Scale(1), y + Scale(1), Scale(kPageUnitW96) - Scale(2),
                Scale(21), TRUE); // 编辑满幅盖住框内（内缩 1px 让出边框）
-    // 段下拉：自然宽 130；可用空间（页码单元左界 − 8 间距 − 按钮区
-    // 右界）不足时优先缩窄（下限 76），各控件间距口径不变——窄窗口
-    // 下右侧簇不与按钮区相撞（v1.4.1；窗口最小尺寸另在
-    // WM_GETMINMAXINFO 保证段下拉至少保住下限宽）。
+    // 段下拉：自然宽 130；可用空间（页码单元左界 − 8 间距 − 按钮区右界）不足时优先缩窄（下限 76），各控件间距口径不变——窄窗口下右侧簇不与按钮区相撞（窗口最小尺寸另在 WM_GETMINMAXINFO 保证段下拉至少保住下限宽）。
     int segW = Scale(130);
     int avail = (x - Scale(8)) - ToolbarButtonsRight();
     if (avail < segW) segW = std::max(Scale(76), avail);
@@ -3780,9 +3493,7 @@ void PositionToolbarRightControls() {
     MoveWindow(g_segCombo, x, y, segW, 200, TRUE);
 }
 
-// 缩放组合框定位：贴工具栏上占位分隔符（IDT_ZOOMCOMBO）的矩形放。
-// 占位宽带自愈：图标档切换/工具栏重建后 autosize 可能把分隔符宽复位，
-// 每次布局时核对并校正（只改分隔符宽，不影响工具栏高度）。
+// 缩放组合框定位：贴工具栏上占位分隔符（IDT_ZOOMCOMBO）的矩形放。占位宽带自愈：图标档切换/工具栏重建后 autosize 可能把分隔符宽复位，每次布局时核对并校正（只改分隔符宽，不影响工具栏高度）。
 const int kZoomSlotW96 = 74; // 占位宽 96 DPI 基线（组合框 70 + 两侧各 2 留白）；实际宽 = Scale(74)
 void PositionZoomCombo() {
     if (!g_toolbar || !g_zoomCombo) return;
@@ -3811,16 +3522,13 @@ void PositionZoomCombo() {
     int y = r.top + std::max(0, static_cast<int>((r.bottom - r.top - Scale(23)) / 2));
     MoveWindow(g_zoomCombo, r.left + Scale(2), y, Scale(70), 240, TRUE);
     if (g_zoomDisp) MoveWindow(g_zoomDisp, r.left + Scale(2), y, Scale(70), Scale(23), TRUE);
-    // 可见性按状态机（v1.4.1）：Display 显示自绘控件、隐藏真组合框；
-    // 编辑/下拉期间反过来。布局刷新不得把隐藏的组合框强行亮出。
+    // 可见性按状态机：Display 显示自绘控件、隐藏真组合框；编辑/下拉期间反过来。布局刷新不得把隐藏的组合框强行亮出。
     ShowWindow(g_zoomCombo, g_zoomState != ZoomBoxState::Display ? SW_SHOW : SW_HIDE);
     if (g_zoomDisp)
         ShowWindow(g_zoomDisp, g_zoomState == ZoomBoxState::Display ? SW_SHOW : SW_HIDE);
 }
 
-// 工具栏右侧控件随页同步：分段下拉选中当前段、页码框刷新。页码框
-// 文本 = 「当前页 /总页数」单串（v1.4.1）；编辑聚焦时不
-// 抢文本（聚焦瞬间已由 PageEditSubProc 还原为纯页码供键入）。
+// 工具栏右侧控件随页同步：分段下拉选中当前段、页码框刷新。页码框文本 = 「当前页 /总页数」单串；编辑聚焦时不抢文本（聚焦瞬间已由 PageEditSubProc 还原为纯页码供键入）。
 void SyncToolbarPageBox() {
     if (!g_toolbar) return;
     int total = DispCount();
@@ -3902,8 +3610,7 @@ void RebuildToolbar() {
     LayoutMain();
 }
 
-// 管线参数/开关变化后的统一收尾：清处理链缓存（源图缓存的 ClearBitmapCache
-// 连带 ClearPipeCaches）、重建显示页序（分割开关会改页数）、回到同一源页。
+// 管线参数/开关变化后的统一收尾：清处理链缓存（ClearBitmapCache 连带 ClearPipeCaches）、重建显示页序（分割开关会改页数）、回到同一源页。
 void OnPipeParamsChanged() {
     int src = (g_book && g_cur >= 0) ? DispSrc(g_cur) : -1;
     ClearBitmapCache();
@@ -3926,9 +3633,7 @@ void DoPipeToggle() {
 }
 
 // ---------- 打开/关闭 ----------
-// INI 持久化失败提示（v1.6.4 B1）：保存失败时弹一次警告；连续失败不
-// 刷屏，任一次成功后复位（下次失败再提示）。此前 Save* 返回值全被丢弃，
-// INI 不可写时设置/书签静默丢失，用户无从知晓。
+// INI 持久化失败提示：保存失败时弹一次警告；连续失败不刷屏，任一次成功后复位。此前 Save* 返回值全被丢弃，INI 不可写时设置/书签静默丢失，用户无从知晓。
 void PersistWarn(bool ok) {
     static bool warned = false;
     if (ok) {
@@ -4033,8 +3738,7 @@ void CaptureTabState(BookTabState& t) {
     t.treeFresh = false;
 }
 
-// 把工作区清到无书态（缓存全清、UI 复位）；不碰 g_book 本体与标签表，
-// 调用方负责 g_book 的去向（收进快照 / 析构）。
+// 把工作区清到无书态（缓存全清、UI 复位）；不碰 g_book 本体与标签表，调用方负责 g_book 的去向（收进快照 / 析构）。
 void ClearActiveBookUI() {
     // PDF 异步渲染：在途请求作废（代次递增），队列里未开始的视图请求丢弃。
     ++g_pdfBookGen;
@@ -4164,8 +3868,7 @@ int FindBookTab(const std::wstring& path) {
     return -1;
 }
 
-// 退出时保存多书会话：全部标签路径（按标签序）+ 活动下标，并顺手把
-// 每本书的页码/管线参数落盘（与切书/关书同一口径）。
+// 退出时保存多书会话：全部标签路径（按标签序）+ 活动下标，并顺手把每本书的页码/管线参数落盘（与切书/关书同一口径）。
 void SaveSessionState() {
     std::vector<std::wstring> paths;
     bool persistOk = true;
@@ -4185,14 +3888,7 @@ void SaveSessionState() {
     PersistWarn(persistOk);
 }
 
-// initialPage >= 0 时跳到该页；-1 = 按设置恢复本书上次页码（无则首页）。
-// quiet=true（会话恢复批量打开）：不弹窗、不问密码（只试密码表），失败静默跳过。
-// forceReload=true（体检修复/目录与书目编辑后重开同一路径）：先关掉已开的
-// 同名标签再全新载入（磁盘文件已变，切过去看旧内容是错的）。
-// ★path 必须按值传（v1.4.1 缺陷八定案）：编辑器调用点传的正是全局 g_bookPath，
-// forceReload 内部 CloseBookTab→ClearActiveBookUI 会 clear 掉 g_bookPath——若按
-// const& 传，形参即该全局的别名，关书顺手把待开路径清空，OpenBook("") 必失败、
-// 书关掉回不来（真机 v1.4.0 保存 BookInfo 后标签消失即此病）。按值拷贝断别名。
+// initialPage >= 0 时跳到该页；-1 = 按设置恢复本书上次页码（无则首页）。quiet=true（会话恢复批量打开）：不弹窗、不问密码（只试密码表），失败静默跳过。forceReload=true（体检修复/目录与书目编辑后重开同一路径）：先关掉已开的同名标签再全新载入（磁盘文件已变）。★path 必须按值传：编辑器调用点传的正是全局 g_bookPath，forceReload 内部关书会 clear 掉 g_bookPath——若按 const& 传，形参即该全局的别名，待开路径被清空、OpenBook("") 必失败。按值拷贝断别名。
 void OpenBookFromPath(std::wstring path, int initialPage = -1, bool quiet = false,
                       bool forceReload = false) {
     if (forceReload) {
@@ -4241,7 +3937,7 @@ void OpenBookFromPath(std::wstring path, int initialPage = -1, bool quiet = fals
     tab->path = path;
     tab->password = opt.usedPassword;
     tab->title = book->title;
-    // 视图状态继承当前全局（与旧版开书行为一致：显示模式/缩放不因换书而变）；
+    // 视图状态继承当前全局（显示模式/缩放不因换书而变）；
     // 该书被切走/关闭时捕获自己的快照，此后以快照为准。
     tab->zoom = g_zoom;
     tab->customScale = g_customScale;
@@ -4254,7 +3950,7 @@ void OpenBookFromPath(std::wstring path, int initialPage = -1, bool quiet = fals
     g_book = std::move(book);
     g_bookPath = path;
     g_bookPassword = opt.usedPassword;
-    // 二期：载入本书的管线参数（按书预设 -> 缺省预设 -> 空参数），开关取全局设置。
+    // 载入本书的管线参数（按书预设 -> 缺省预设 -> 空参数），开关取全局设置。
     {
         std::string sig = LoadPipePresetForBook(g_iniPath, path);
         if (sig.empty()) sig = LoadPipeDefault(g_iniPath);
@@ -4286,9 +3982,7 @@ void OpenBookFromPath(std::wstring path, int initialPage = -1, bool quiet = fals
 }
 
 // ---------- 底部书标签栏（自绘控件） ----------
-// 一书一签（签文 = 书名），按打开顺序排，活动签高亮；放不下时左端出
-// ◀▶ 滚动箭头。关闭三路：签上 ✕、
-// 中键、右键菜单。几何在 ComputeTabGeom 里一次算清，绘制与命中共用。
+// 一书一签（签文 = 书名），按打开顺序排，活动签高亮；放不下时左端出 ◀▶ 滚动箭头。关闭三路：签上 ✕、中键、右键菜单。几何在 ComputeTabGeom 里一次算清，绘制与命中共用。
 void ComputeTabGeom(int clientW) {
     g_tabGeom.clear();
     g_tabArrows = false;
@@ -4321,19 +4015,11 @@ void ComputeTabGeom(int clientW) {
     int x = Scale(2) + arrowsW - g_tabScrollPx;
     for (size_t i = 0; i < widths.size(); ++i) {
         TabGeom g;
-        // 活动签贴顶（盖住顶边线、与内容区融合）并落到栏底；非活动签是
-        // 略矮的浮片。
+        // 活动签贴顶（盖住顶边线、与内容区融合）并落到栏底；非活动签是略矮的浮片。
         bool active = static_cast<int>(i) == g_activeTab;
         g.tab = RECT{x, active ? 1 : Scale(4), x + widths[i],
                      active ? BookBarH() : BookBarH() - 1};
-        // 关闭叉落位（v1.3.0 修正，Judy 真机指正）：旧落位让叉压在签片
-        // 右端圆角上、视觉上探进相邻签。新口径：叉字形整体收进签内平
-        // 直区——字形右尖距签右界 ≥ 圆角半径（Scale(6)）＋Scale(3) 安
-        // 全间隙，字形包围盒（含 LineTo 过冲与笔宽）在其纵向跨度内与
-        // 右上圆角弧保持 ≥3px 净距；命中区以字形中心为准（宽 16 与旧
-        // 版同、高居中于签），右界恒在签内，点相邻签左缘只会命中相
-        // 邻签。文本矩形右界随 close.left 走（见绘制段），窄签时宁可
-        // 多截断一字也保证叉与文本的间距。
+        // 关闭叉落位：叉字形整体收进签内平直区——字形右尖距签右界 ≥ 圆角半径（Scale(6)）＋Scale(3) 安全间隙，字形包围盒在其纵向跨度内与右上圆角弧保持 ≥3px 净距；命中区以字形中心为准（宽 16），右界恒在签内，点相邻签左缘只会命中相邻签。文本矩形右界随 close.left 走，窄签时宁可多截断一字也保证叉与文本的间距。
         {
             int gs = std::max(10, Scale(11)); // 叉字形边长（与绘制段同口径）
             int ge = gs / 2 + 2;              // 字形半包围（过冲＋笔宽余量）
@@ -4452,7 +4138,7 @@ LRESULT CALLBACK BookTabsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(hwnd, &rc);
             int W = rc.right - rc.left;
             ComputeTabGeom(W);
-            // 栏底压暗一档托住签片（v1.2.0 视觉升级：现代浏览器式标签）。
+            // 栏底压暗一档托住签片
             HBRUSH bg = CreateSolidBrush(RGB(0xE1, 0xE1, 0xE1));
             FillRect(dc, &rc, bg);
             DeleteObject(bg);
@@ -4477,19 +4163,7 @@ LRESULT CALLBACK BookTabsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 bool hover = static_cast<int>(i) == g_tabHover;
                 COLORREF fillC = active ? GetSysColor(COLOR_WINDOW)
                                         : (hover ? RGB(0xEC, 0xEC, 0xEC) : RGB(0xD8, 0xD8, 0xD8));
-                // 签片路径：顶部两角圆角、底部平直（活动签落到栏底）。
-                // 圆角用 6 段折线逼近，禁用 ArcTo（v1.4.1 缺陷五定案）：
-                // 真机 GDI 的 ArcTo 按当前弧向（默认逆时针）从起点角度
-                // 扫到终点角度——右上角的起点（正上）到终点（正右）逆
-                // 时针要绕 270° 远路，路径里多出一整圈近全圆的弧段，
-                // StrokeAndFillPath 的 ALTERNATE 填充把角圆盘整块翻转
-                // 成未填充：活动签右上出现一个与圆角同心同半径的栏底
-                // 色圆斑（Judy 真机截图＋像素拟合：圆心 (right−rad,
-                // top+rad)、半径 rad，正压在 ✕ 右上方）。Wine 的
-                // ArcTo 取近路 90°，故 v1.2.0/v1.3.0 两轮 Wine 截图
-                // 都验不出；v1.3.0 删掉的只是 v1.2.0 的淡红叉底，圆
-                // 斑本体是这条弧，与叉无关。折线路径在两种 GDI 下逐
-                // 像素一致，简单多边形亦与填充模式无关。
+                // 签片路径：顶部两角圆角、底部平直（活动签落到栏底）。圆角用 6 段折线逼近，禁用 ArcTo：真机 GDI 的 ArcTo 按当前弧向（默认逆时针）从起点扫到终点，右上角要绕 270° 远路，路径里多出一整圈近全圆弧段，StrokeAndFillPath 的 ALTERNATE 填充把角圆盘整块翻转成未填充——活动签右上会出现栏底色圆斑。Wine 的 ArcTo 取近路 90°，验不出。折线路径在两种 GDI 下逐像素一致，简单多边形亦与填充模式无关。
                 const double kPi = 3.141592653589793;
                 auto arcSeg = [&](int ccx, int ccy, double a0, double a1) {
                     const int kSegs = 6;
@@ -4523,14 +4197,7 @@ LRESULT CALLBACK BookTabsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 tr.right = g.close.left - Scale(2);
                 DrawTextW(dc, g_bookTabs[i]->title.c_str(), -1, &tr,
                           DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_LEFT);
-                // 关闭叉（轻量化）：无边框细线 ✕、中性灰、约 11px，
-                // 以命中区中心为准绘制（落位口径见 ComputeTabGeom）。
-                // 悬停反馈只变色（转深红），不垫任何底——v1.2.0 的淡红
-                // 圆角底在小尺寸下读成一个圆点，Judy 指正怪异，v1.3.0
-                // 已去除；但她真机上圆点仍在——那是签片右上圆角的
-                // ArcTo 弧盘伪影（见上方路径注释，v1.4.1 折线化根治），
-                // 与叉本身无关。标签栏内无其他圆形点状装饰（溢出箭头
-                // 为三角、签片圆角是签形本身）。
+                // 关闭叉（轻量化）：无边框细线 ✕、中性灰、约 11px，以命中区中心为准绘制（落位口径见 ComputeTabGeom）。悬停反馈只变色（转深红），不垫任何底——淡红圆角底在小尺寸下读成圆点，已去除；真机上曾见的圆点是签片右上圆角的 ArcTo 弧盘伪影（见上方路径注释），与叉本身无关。
                 bool closeHover = static_cast<int>(i) == g_tabHoverClose;
                 COLORREF xCol = closeHover ? RGB(0xC4, 0x2B, 0x2B)
                                             : (active ? RGB(0x59, 0x59, 0x59) : RGB(0xA6, 0xA6, 0xA6));
@@ -4636,11 +4303,7 @@ LRESULT CALLBACK BookTabsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 static wchar_t tipBuf[1024];
                 if (g_tabHover >= 0 && g_tabHover < static_cast<int>(g_bookTabs.size())) {
                     const BookTabState& t = *g_bookTabs[static_cast<size_t>(g_tabHover)];
-                    // 书名 + 换行 + 全路径。文案走
-                    // viewlogic 纯函数：书名来自书文件、无长度约束，定长
-                    // 缓冲直接 swprintf_s 拼会触发 UCRT 约束违反（v1.6.4
-                    // A3，与 v1.6.2 书签两处同一类隐患）；纯函数已显式
-                    // 截断（结果恒 <= 604 字），拷入 1024 缓冲有界。
+                    // 书名 + 换行 + 全路径。文案走 viewlogic 纯函数：书名来自书文件、无长度约束，定长缓冲直接 swprintf_s 拼会触发 UCRT 约束违反；纯函数已显式截断（结果恒 <= 604 字），拷入 1024 缓冲有界。
                     std::wstring tip = BuildTabTooltip(t.title, t.path);
                     size_t n = std::min(tip.size(), std::size(tipBuf) - 1);
                     std::copy(tip.begin(), tip.begin() + static_cast<long>(n), tipBuf);
@@ -4671,7 +4334,7 @@ void DoOpenFile() {
     ofn.lpstrFile = file;
     ofn.nMaxFile = static_cast<DWORD>(std::size(file));
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ENABLEHOOK | OFN_EXPLORER;
-    ofn.lpfnHook = CenterOfnHookProc; // v1.4.2：弹窗居中通则
+    ofn.lpfnHook = CenterOfnHookProc; // 弹窗居中通则
     if (GetOpenFileNameW(&ofn)) OpenBookFromPath(file);
 }
 
@@ -4696,11 +4359,11 @@ void DoOpenFolder() {
     dlg->Release();
 }
 
-// ---------- 指定页对话框（沿用第一块） ----------
+// ---------- 指定页对话框 ----------
 INT_PTR CALLBACK GotoDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             wchar_t label[64];
             int total = DispCount();
@@ -4749,7 +4412,7 @@ const int kZoomPresets[] = {25, 50, 75, 100, 150, 200, 400};
 INT_PTR CALLBACK ZoomDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             int cur = static_cast<int>(g_scale * 100 + 0.5);
             int match = -1;
@@ -4794,7 +4457,7 @@ INT_PTR CALLBACK ZoomDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
 void DoZoomCustom() {
     if (!g_book) return;
     TemplateBuilder t;
-    BeginDlgTemplate(t, L"缩放", 210, 150, 12); // v1.6.1 修：实际追加 12 控件（7 预设单选＋自定义/编辑/%/确定/取消），原声明 11 致末位「取消」按钮被模板截断不创建（同整理书签一类计数差）
+    BeginDlgTemplate(t, L"缩放", 210, 150, 12); // cdit 须与实际追加的控件数一致（12），写少了末位控件会被模板截断不创建
     for (int i = 0; i < 7; ++i) {
         wchar_t label[16];
         swprintf_s(label, L"%d%%", kZoomPresets[i]);
@@ -4822,7 +4485,7 @@ void FillPasswordList(HWND hwnd) {
 INT_PTR CALLBACK PasswordsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             FillPasswordList(hwnd);
             return TRUE;
@@ -4883,7 +4546,7 @@ const wchar_t* kTbSettingNames[] = {L"打开",   L"关闭",     L"左侧面板",
 INT_PTR CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             CheckDlgButton(hwnd, 1800, g_set.restoreSession ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hwnd, 1801, g_set.restoreLastPage ? BST_CHECKED : BST_UNCHECKED);
@@ -4985,7 +4648,7 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
 
 void DoSettings() {
     TemplateBuilder t;
-    BeginDlgTemplate(t, L"设置", 300, 346, 35); // cdit=35：控件数须与下面 t.Item 数一致（v1.6.5 时 34，加 1833 后 35；写少了最后一个控件建不出来）
+    BeginDlgTemplate(t, L"设置", 300, 346, 35); // cdit=35：控件数须与下面 t.Item 数一致，写少了最后一个控件建不出来
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 8, 276, 12, 1800, 0x0080,
            L"启动时恢复上次打开的书与页码");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 24, 276, 12, 1801, 0x0080,
@@ -4996,12 +4659,7 @@ void DoSettings() {
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP, 24, 68, 64, 12, 1810, 0x0080, L"大 32×32");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 94, 68, 64, 12, 1811, 0x0080, L"中 24×24");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 164, 68, 64, 12, 1812, 0x0080, L"小 16×16");
-    // 注意：分组框 ID 不得与下方复选框段 1900..1916 相撞——v1.2.0 时此
-    // 框误用 1909，正好等于 i=9「单页显示」的复选框 ID（1900+9），
-    // GetDlgItem(1909) 命中的是分组框：WM_INITDIALOG 的 CheckDlgButton
-    // 与确定时的 IsDlgButtonChecked 双双落在分组框上（对分组框皆为无
-    // 声无效），单页显示恒显示未勾、勾上也不保存（点确定反而把该按钮
-    // 写进隐藏表）。v1.3.0 改 1899 并全查其余对话框无同类相撞。
+    // 注意：分组框 ID 不得与下方复选框段 1900..1916 相撞——此框曾误用 1909，正好等于 i=9「单页显示」的复选框 ID（1900+9），GetDlgItem(1909) 命中的是分组框，CheckDlgButton 与 IsDlgButtonChecked 双双落在分组框上（皆无声无效），单页显示恒显示未勾、勾上也不保存。现改 1899，其余对话框已全查无同类相撞。
     t.Item(WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 12, 92, 276, 128, 1899, 0x0080,
            L"工具栏按钮（勾选 = 显示）");
     for (size_t i = 0; i < std::size(kTbSettingCmds); ++i) {
@@ -5010,20 +4668,17 @@ void DoSettings() {
         t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, x, y, 128, 12,
                static_cast<WORD>(1900 + i), 0x0080, kTbSettingNames[i]);
     }
-    // OCR 分组：当前引擎 + 引擎变体选择 + 组件包状态，内容在
-    // SettingsDlgProc 的 WM_INITDIALOG 里按 RefreshOcrStatus 填。
+    // OCR 分组：当前引擎 + 引擎变体选择 + 组件包状态，内容在 SettingsDlgProc 的 WM_INITDIALOG 里按 RefreshOcrStatus 填。
     t.Item(WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 12, 224, 276, 54, 1842, 0x0080, L"OCR");
     t.Item(WS_CHILD | WS_VISIBLE, 22, 235, 256, 10, 1840, 0x0082, L"");
     t.Item(WS_CHILD | WS_VISIBLE, 22, 247, 52, 10, 1844, 0x0082, L"引擎变体：");
     t.Item(WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 76, 246, 202,
            60, 1843, 0x0085, L"");
     t.Item(WS_CHILD | WS_VISIBLE, 22, 263, 256, 10, 1841, 0x0082, L"");
-    // 资源管理器集成：一个开关同时控制缩略图与悬停书目信息（两个处理程序
-    // 共用 FolioZThumb.dll，注册/注销一起做；默认关）。
+    // 资源管理器集成：一个开关同时控制缩略图与悬停书目信息（两个处理程序共用 FolioZThumb.dll，注册/注销一起做；默认关）。
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 282, 276, 12, 1832, 0x0080,
            L"在 Windows 资源管理器中显示 UVZ 封面与书目信息");
-    // 文件关联：勾选后 .uvz 双击用 FolioZ 打开（与上一个开关同口径：默认关、
-    // HKCU 注册、失败保持旧值）；须与主程序单实例配合才不重复开窗口。
+    // 文件关联：勾选后 .uvz 双击用 FolioZ 打开（默认关、HKCU 注册、失败保持旧值）；须与主程序单实例配合才不重复开窗口。
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 12, 298, 276, 12, 1833, 0x0080,
            L"将 UVZ 文件关联到 FolioZ（双击用 FolioZ 打开）");
     t.Item(WS_CHILD | WS_VISIBLE, 12, 320, 100, 16, 1831, 0x0080, L"密码表管理…");
@@ -5062,7 +4717,7 @@ void DoAddBookmark() {
     bool added = UpsertBookmark(g_bookmarks, bm);
     bool saved = SaveBookmarks(g_iniPath, g_bookmarks);
     RefreshBookmarkList();
-    if (!saved) { // 保存失败不得再报「已添加」（v1.6.4 B1）
+    if (!saved) { // 保存失败不得再报「已添加」
         PersistWarn(false);
         return;
     }
@@ -5080,11 +4735,7 @@ void FillManageList(HWND hwnd) {
         std::wstring file = bm.bookPath;
         size_t slash = file.find_last_of(L"\\/");
         if (slash != std::wstring::npos) file = file.substr(slash + 1);
-        // v1.6.2 根治：不用定长缓冲 swprintf_s 拼标签。真机 UCRT 对 _s 系列
-        // 的约束违反（超长截断）会走无效参数处理直至进程终止，而 Wine 的
-        // CRT 仅返回 -1——这是 Wine 测不出、真机才爆的一类分歧。改为
-        // std::wstring 拼接 + 显式截断，任何书签数据都不会让 WM_INITDIALOG
-        // 里的填充动作失败。
+        // 不用定长缓冲 swprintf_s 拼标签：真机 UCRT 对 _s 系列的约束违反（超长截断）会走无效参数处理直至进程终止，而 Wine 的 CRT 仅返回 -1——这是 Wine 测不出、真机才爆的一类分歧。改 std::wstring 拼接 + 显式截断。
         if (file.size() > 120) file = file.substr(0, 120) + L"…";
         std::wstring name = bm.name;
         if (name.size() > 200) name = name.substr(0, 200) + L"…";
@@ -5098,7 +4749,7 @@ void FillManageList(HWND hwnd) {
 INT_PTR CALLBACK ManageBmDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             FillManageList(hwnd);
             return TRUE;
@@ -5150,7 +4801,7 @@ INT_PTR CALLBACK ManageBmDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void DoManageBookmarks() {
     TemplateBuilder t;
-    BeginDlgTemplate(t, L"整理书签", 380, 220, 5); // v1.6.1 修：声明须与下方 Item 数一致（原误写 6，模板 cdit 不符致对话框创建失败、点击无反应）
+    BeginDlgTemplate(t, L"整理书签", 380, 220, 5); // cdit 须与下方 Item 数一致（5），原误写 6 致对话框创建失败、点击无反应
     t.Item(WS_CHILD | WS_VISIBLE | WS_BORDER | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL,
            8, 8, 364, 176, 1950, 0x0083, L"");
     t.Item(WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 8, 194, 70, 16, 1951, 0x0080, L"跳转");
@@ -5161,10 +4812,7 @@ void DoManageBookmarks() {
     INT_PTR r = DialogBoxIndirectParamW(g_inst, reinterpret_cast<const DLGTEMPLATE*>(t.b.data()),
                                         g_main, ManageBmDlgProc, 0);
     DWORD gle = GetLastError();
-    // v1.6.2 根治：创建失败绝不静默。v1.6.1 真机仍报无反应而 Wine 三种
-    // 前置状态都正常，说明失败面在 Wine 不可见的真机因素上；无论将来
-    // 何种原因让创建失败，用户都必须看到明确报错（含错误码便于回报），
-    // 不再是「点了没反应」。
+    // 创建失败绝不静默：无论何种原因（真机因素 Wine 不可见），用户都必须看到明确报错（含错误码便于回报），不再是「点了没反应」。
     if (r == -1) {
         wchar_t msg[256];
         swprintf_s(msg, L"整理书签对话框打开失败（系统错误码 %lu）。\n请把此错误码告诉维护者。", gle);
@@ -5172,7 +4820,7 @@ void DoManageBookmarks() {
     }
 }
 
-// ---------- 工具：WIC 转码（PdfExport 的非 JPEG 页转码回调，第二块原样） ----------
+// ---------- 工具：WIC 转码（PdfExport 的非 JPEG 页转码回调） ----------
 bool WicTranscodeToJpeg(const std::vector<uint8_t>& in, std::vector<uint8_t>& outJpeg,
                         PdfImageInfo& info) {
     info = PdfImageInfo{};
@@ -5264,7 +4912,7 @@ bool WicTranscodeToJpeg(const std::vector<uint8_t>& in, std::vector<uint8_t>& ou
     return true;
 }
 
-// ---------- 工具：包体检与修复（第二块原样） ----------
+// ---------- 工具：包体检与修复 ----------
 HealthReport g_healthRep;
 std::wstring g_healthPath;
 
@@ -5297,7 +4945,7 @@ void FillHealthList(HWND hwnd) {
 INT_PTR CALLBACK HealthDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             FillHealthList(hwnd);
             return TRUE;
@@ -5353,9 +5001,7 @@ void DoHealth() {
 }
 
 // ---------- 工具：编辑 BookInfo.dat（表单 + 原始文本双模式） ----------
-// 表单模式：16 个已知键逐项填写；原始文本模式：整段 GBK 文本编辑。
-// 两种模式共用同一份 BookInfoData（ParseBookInfo 全量解析，未知键与
-// 注释行原样保留），切换时互相转换，不丢既有「书名为空」校验。
+// 表单模式：16 个已知键逐项填写；原始文本模式：整段 GBK 文本编辑。两种模式共用同一份 BookInfoData（ParseBookInfo 全量解析，未知键与注释行原样保留），切换时互相转换，不丢既有「书名为空」校验。
 BookInfoData g_infoData;
 bool g_infoFormMode = true;
 
@@ -5363,8 +5009,7 @@ void HarvestInfoForm(HWND hwnd) {
     auto keys = KnownInfoKeys();
     for (size_t i = 0; i < keys.size(); ++i) {
         std::wstring v = GetDlgEditText(hwnd, static_cast<int>(2330 + i));
-        // v3.1.6：内容提要是多行框；BookInfo.dat 每行 `键=值\r\n` 且值内不得含
-        // CR/LF，写回前把换行折成空格，其他单行框不受影响。
+        // 内容提要是多行框；BookInfo.dat 每行 `键=值\r\n` 且值内不得含 CR/LF，写回前把换行折成空格，其他单行框不受影响。
         if (i == 10) v = FlattenBookInfoValue(v);
         bool present = g_infoData.Has(keys[i]);
         if (!present && TrimW(v).empty()) continue; // 原本没有且留空 → 不凭空加键
@@ -5398,7 +5043,7 @@ void ParseInfoRawText(HWND hwnd) {
 INT_PTR CALLBACK InfoEditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             FillInfoForm(hwnd);
             SetDlgItemTextW(hwnd, 1310, DecodeText(WriteBookInfo(g_infoData)).c_str());
@@ -5417,7 +5062,7 @@ INT_PTR CALLBACK InfoEditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
                 }
                 return TRUE;
             }
-            if (LOWORD(wp) == 2301) { // 从剪贴板导入（v3.1.6）：显SS v6.0.3 完整信息格式
+            if (LOWORD(wp) == 2301) { // 从剪贴板导入：显SS 完整信息格式
                 std::wstring clip;
                 if (OpenClipboard(hwnd)) {
                     HANDLE hData = GetClipboardData(CF_UNICODETEXT);
@@ -5476,9 +5121,7 @@ INT_PTR CALLBACK InfoEditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     return FALSE;
 }
 
-// 带 .bak 的整文件写（文件夹源的 dat 编辑保存统一走这里）。
-// 备份失败即中止保存并返回 false（v1.6.4 B2，与 ZIP 路径 RotateIntoPlace
-// 口径一致）：绝不出现「没备份成却报已备份」。
+// 带 .bak 的整文件写（文件夹源的 dat 编辑保存统一走这里）。备份失败即中止保存并返回 false（与 ZIP 路径 RotateIntoPlace 口径一致）：绝不出现「没备份成却报已备份」。
 bool WriteFileWithBak(const std::wstring& path, const std::vector<uint8_t>& bytes) {
     return WriteFileWithOptionalBak(path, bytes, true);
 }
@@ -5514,9 +5157,7 @@ void DoEditInfo() {
     t.Item(WS_CHILD | WS_VISIBLE, 8, 6, 320, 10, 1311, 0x0082,
            L"16 个已知键用表单填写；未知键与注释行自动保留。");
     t.Item(WS_CHILD | WS_VISIBLE, 340, 4, 112, 14, 2300, 0x0080, L"切换到原始文本");
-    // v3.1.6：内容提要单独放大到底部通栏多行框；其余 15 个短字段按去掉内容提要
-    // 后的顺序排两列×8 行（左 8 右 7）。控件 ID 仍按 KnownInfoKeys 原下标，
-    // Fill/Harvest/SetInfoMode 按 ID 工作，不用动。
+    // 内容提要单独放大到底部通栏多行框；其余 15 个短字段按去掉内容提要后的顺序排两列×8 行（左 8 右 7）。控件 ID 仍按 KnownInfoKeys 原下标，Fill/Harvest/SetInfoMode 按 ID 工作。
     const size_t kSummaryIdx = 10; // 内容提要 in KnownInfoKeys
     size_t pos = 0;
     for (size_t i = 0; i < keys.size(); ++i) {
@@ -5536,7 +5177,7 @@ void DoEditInfo() {
            8, 162, 444, 112, static_cast<WORD>(2330 + kSummaryIdx), 0x0081, L"");
     t.Item(WS_CHILD | WS_BORDER | ES_MULTILINE | ES_WANTRETURN | ES_AUTOHSCROLL | WS_VSCROLL,
            8, 20, 444, 262, 1310, 0x0081, L"");
-    t.Item(WS_CHILD | WS_VISIBLE, 8, 290, 110, 16, 2301, 0x0080, L"从剪贴板导入"); // v3.1.6
+    t.Item(WS_CHILD | WS_VISIBLE, 8, 290, 110, 16, 2301, 0x0080, L"从剪贴板导入");
     t.Item(WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 262, 290, 90, 16, IDOK, 0x0080, L"保存");
     t.Item(WS_CHILD | WS_VISIBLE, 362, 290, 90, 16, IDCANCEL, 0x0080, L"取消");
     if (DialogBoxIndirectParamW(g_inst, reinterpret_cast<const DLGTEMPLATE*>(t.b.data()), g_main,
@@ -5566,8 +5207,7 @@ void DoEditInfo() {
 }
 
 // ---------- 工具：目录编辑器（编辑 BookContents.dat） ----------
-// 模型 = toc 的扁平副本（depth 序列），结构操作走 datcodec 的 Toc* 函数；
-// 树只是模型的投影，每次结构变更后整树重建、按扁平下标恢复选中。
+// 模型 = toc 的扁平副本（depth 序列），结构操作走 datcodec 的 Toc* 函数；树只是模型的投影，每次结构变更后整树重建、按扁平下标恢复选中。
 std::vector<TocEntry> g_tocEdit;
 HWND g_tocTree = nullptr;
 bool g_tocIsZip = false;
@@ -5637,7 +5277,7 @@ void TocEditSyncPageBox(HWND hwnd) {
 INT_PTR CALLBACK TocEditDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             RECT rc{8, 20, 304, 262};
             MapDialogRect(hwnd, &rc);
@@ -5835,7 +5475,7 @@ void DoEditToc() {
 }
 
 // ---------- 文件：另存当前页（全分辨率，见下方 RenderPageFullRes） ----------
-// ---------- 二期：全分辨率渲染与 PixImage 编码（导出/打印/另存共用） ----------
+// ---------- 全分辨率渲染与 PixImage 编码（导出/打印/另存共用） ----------
 // 直线 alpha 按白底合成（JPEG 无 alpha 通道；转 PDF、存 JPG、打印的统一口径）。
 void CompositeOnWhite(PixImage& img) {
     for (uint32_t& c : img.px) {
@@ -5848,13 +5488,7 @@ void CompositeOnWhite(PixImage& img) {
     }
 }
 
-// 全分辨率渲染一个显示页：解码 -> 旋转 -> [管线（usePipe 时）] -> 分割取半页。
-// usePipe=false 时 disp 按源页下标解（调用方在源页口径下传源页号），不经管线。
-// dpi 取源页内嵌值（ProbeImageInfo；取不到回落 300）。
-// xformOut（OCR 用，可空）：与渲染同源记录「输出图坐标 -> 原始源页图
-// 坐标」的换算（旋转角、旋转后尺寸、管线裁边偏移、分割偏移），口径见
-// ocr.h 的 OcrCoordXform。纠斜/展平的亚度级重映射不进换算（近似说明
-// 在 ocr.h 文件头）。
+// 全分辨率渲染一个显示页：解码 -> 旋转 -> [管线（usePipe 时）] -> 分割取半页。usePipe=false 时 disp 按源页下标解（调用方在源页口径下传源页号），不经管线。dpi 取源页内嵌值（ProbeImageInfo；取不到回落 300）。xformOut（OCR 用，可空）：与渲染同源记录「输出图坐标 -> 原始源页图坐标」的换算（旋转角、旋转后尺寸、管线裁边偏移、分割偏移），口径见 ocr.h 的 OcrCoordXform；纠斜/展平的亚度级重映射不进换算。
 bool RenderPageFullRes(int disp, bool usePipe, PixImage& out, double& dpiX, double& dpiY,
                        OcrCoordXform* xformOut = nullptr) {
     dpiX = dpiY = 300.0;
@@ -5896,8 +5530,7 @@ bool RenderPageFullRes(int disp, bool usePipe, PixImage& out, double& dpiX, doub
         PageAnalysis ana;
         const PageAnalysis* pa = GetAnalysis(src, ana) ? &ana : nullptr;
         if (xformOut && pa) {
-            // 裁边偏移与 ApplyPipe 共用 ComputePipeCropRect（单一出处）：
-            // 须在 ApplyPipe 改图之前按同尺寸同分析取一次。
+            // 裁边偏移与 ApplyPipe 共用 ComputePipeCropRect（单一出处）：须在 ApplyPipe 改图之前按同尺寸同分析取一次。
             int cx = 0, cy = 0, cw = 0, ch = 0;
             if (ComputePipeCropRect(img.w, img.h, g_pipe, pa, cx, cy, cw, ch)) {
                 xformOut->offX = cx;
@@ -5923,9 +5556,8 @@ bool RenderPageFullRes(int disp, bool usePipe, PixImage& out, double& dpiX, doub
     return !out.Empty();
 }
 
-// ---------- 三期：OCR 运行与结果窗 ----------
-// 识别入口统一走活动引擎：Pack 走组件包实体引擎（按活动变体），
-// 否则走 Windows 系统 OCR 适配；无可用引擎时把状态行原文示给用户。
+// ---------- OCR 运行与结果窗 ----------
+// 识别入口统一走活动引擎：Pack 走组件包实体引擎（按活动变体），否则走 Windows 系统 OCR 适配；无可用引擎时把状态行原文示给用户。
 bool g_ocrBusy = false;
 OcrPageResult g_ocrResult;
 std::wstring g_ocrResultTitle;
@@ -5951,9 +5583,7 @@ bool RunActiveOcrEngine(const PixImage& img, OcrPageResult& out, std::wstring& e
     return false;
 }
 
-// OCR 输入准备：alpha 合成白底（系统 OCR 以 Ignore 口径读 BGRA，透明
-// 像素的 RGB 不可靠）+ 按引擎上限等比缩小。返回实际缩放比（输出边长 /
-// 输入边长，未缩小时 1.0），调用方据此回填 xform.inScale。
+// OCR 输入准备：alpha 合成白底（系统 OCR 以 Ignore 口径读 BGRA，透明像素的 RGB 不可靠）+ 按引擎上限等比缩小。返回实际缩放比（输出边长 / 输入边长，未缩小时 1.0），调用方据此回填 xform.inScale。
 double PrepareOcrInput(PixImage& img) {
     bool hasAlpha = false;
     for (uint32_t c : img.px)
@@ -5979,11 +5609,7 @@ double PrepareOcrInput(PixImage& img) {
 
 void ShowOcrResultDialog(); // 前置声明（定义在本节末尾）
 
-// 一次识别的公共流程：忙碌守卫 -> 状态栏提示 -> 引擎识别 -> 忽略区域
-// 过滤 -> 阅读序与段落合并（纯逻辑与批量/目录生成共用）-> 结果窗
-// （showResult=false 时只把结果留在 g_ocrResult，供目录页生成目录等
-// 后续流程消费）。img 必须是已准备好的 OCR 输入图；disp/src/xf 由
-// 调用方按渲染同源数据提供。返回识别是否成功。
+// 一次识别的公共流程：忙碌守卫 -> 状态栏提示 -> 引擎识别 -> 忽略区域过滤 -> 阅读序与段落合并（纯逻辑与批量/目录生成共用）-> 结果窗（showResult=false 时只把结果留在 g_ocrResult，供目录页生成目录等后续流程消费）。img 必须是已准备好的 OCR 输入图；disp/src/xf 由调用方按渲染同源数据提供。返回识别是否成功。
 bool RunOcrOnImage(PixImage img, int disp, const OcrCoordXform& xf,
                    const std::wstring& title, bool showResult = true) {
     if (g_ocrBusy) return false;
@@ -6045,8 +5671,7 @@ void DoOcrPage() {
     RunOcrOnImage(std::move(img), g_cur, xf, title);
 }
 
-// 结果窗：按行列出识别文本（低置信行灰字，系统 OCR 无置信度时全黑），
-// 顶部示引擎名，「复制全文」把段落合并后的纯文本送剪贴板。
+// 结果窗：按行列出识别文本（低置信行灰字，系统 OCR 无置信度时全黑），顶部示引擎名，「复制全文」把段落合并后的纯文本送剪贴板。
 const int kOcrListId = 2600;
 const int kOcrCopyId = 2601;
 const int kOcrEngineId = 2602;
@@ -6054,7 +5679,7 @@ const int kOcrEngineId = 2602;
 INT_PTR CALLBACK OcrResultDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_INITDIALOG: {
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             std::wstring eng = L"当前引擎：" +
                 (g_ocrResult.engineName.empty() ? std::wstring(L"未知") : g_ocrResult.engineName);
@@ -6161,12 +5786,8 @@ bool EncodePixToMemory(const PixImage& img, const GUID& format, float jpegQualit
                        double dpiX, double dpiY, std::vector<uint8_t>& out);
 void StartIgnoreRegionMode();
 
-// ---------- 三期第二块：整本批量 OCR ----------
-// 调度口径：对话框内同步推进 + 消息泵（与既有导出进度框同一形态），
-// 暂停 = 泵内等待、取消 = 置旗后收尾。进度按书落盘到 ocrdata 缓存
-// （见 ocrbatch.h），中断后重开同书同引擎变体即断点续跑，已识别页
-// 直接读缓存不重跑。输出三件（可搜索 PDF / jsonl / txt / md）在识别
-// 完成（或取消时已有完成页）后统一生成。
+// ---------- 整本批量 OCR ----------
+// 调度口径：对话框内同步推进 + 消息泵（与既有导出进度框同一形态），暂停 = 泵内等待、取消 = 置旗后收尾。进度按书落盘到 ocrdata 缓存（见 ocrbatch.h），中断后重开同书同引擎变体即断点续跑，已识别页直接读缓存不重跑。输出（可搜索 PDF / jsonl / txt / md）在识别完成（或取消时已有完成页）后统一生成。
 struct OcrBatchJob {
     bool running = false;
     bool paused = false;
@@ -6181,8 +5802,8 @@ struct OcrBatchJob {
     bool cacheUsable = false;
     std::vector<OcrBatchPage> pages; // 已完成页（显示页升序）
     int total = 0, doneCount = 0, skipped = 0, fresh = 0, failedPages = 0;
-    int cacheSaveFails = 0; // 断点落盘失败次数（v1.6.4 B4：汇总里如实提示）
-    std::wstring cacheFingerprint; // 本次运行内容指纹（C3，开始时算定）
+    int cacheSaveFails = 0; // 断点落盘失败次数（汇总里如实提示）
+    std::wstring cacheFingerprint; // 本次运行内容指纹（开始时算定）
     std::wstring lastErr;
     std::wstring note;
 };
@@ -6241,8 +5862,7 @@ INT_PTR CALLBACK OcrBatchDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             };
             std::vector<IgnoreRect> regs = LoadCurrentIgnoreRects();
-            // 先落 meta：中途退出也留有断点口径（v2 带内容指纹，C3）。
-            // 落盘失败计数，汇总里如实提示（v1.6.4 B4）。
+            // 先落 meta：中途退出也留有断点口径（v2 带内容指纹）。落盘失败计数，汇总里如实提示。
             {
                 OcrCacheMeta meta;
                 meta.bookPath = g_bookPath;
@@ -6315,8 +5935,7 @@ INT_PTR CALLBACK OcrBatchDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             std::to_wstring(job.total) + L" 页");
                 pump();
             }
-            // ---- 输出生成（v1.6.4 A2：每种输出的成败都进清单，汇总如实
-            // 呈现；此前四路全灭仍报「完成」） ----
+            // ---- 输出生成：每种输出的成败都进清单，汇总如实呈现（此前四路全灭仍报「完成」） ----
             std::vector<std::wstring> made, failedOutputs;
             if (!job.pages.empty() && (job.outPdf || job.outJsonl || job.outTxt || job.outMd)) {
                 std::wstring base = job.outDir;
@@ -6382,9 +6001,7 @@ INT_PTR CALLBACK OcrBatchDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (pdfOk) {
                         made.push_back(L"可搜索 PDF");
                     } else {
-                        // 渲染/编码失败（pdfFail）与写文件失败（perr）都算
-                        // PDF 未生成并给出原因——旧代码 pdfFail 时 perr 为
-                        // 空、失败被汇总拼接条件整个吞掉（A2 主犯）。
+                        // 渲染/编码失败（pdfFail）与写文件失败（perr）都算 PDF 未生成并给出原因——旧代码 pdfFail 时 perr 为空、失败被汇总拼接条件整个吞掉。
                         failedOutputs.push_back(L"可搜索 PDF");
                         job.lastErr = !perr.empty()
                                           ? perr
@@ -6463,8 +6080,7 @@ INT_PTR CALLBACK OcrBatchDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         MsgBox(hwnd, L"输出目录不能为空", kAppTitle, MB_ICONWARNING);
                         return TRUE;
                     }
-                    // 输出目录先落实并验可写（v1.6.4 A2）：建不出/不可写
-                    // 就地中止，不再等整轮跑完才在汇总里发现全灭。
+                    // 输出目录先落实并验可写：建不出/不可写就地中止，不再等整轮跑完才在汇总里发现全灭。
                     {
                         EnsureDir(job.outDir);
                         DWORD oa = GetFileAttributesW(job.outDir.c_str());
@@ -6491,8 +6107,7 @@ INT_PTR CALLBACK OcrBatchDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             return TRUE;
                         }
                     }
-                    // 本次运行的内容指纹在开始时算定（C3）：meta 落盘与
-                    // 断点认账同一口径（书本体 + 当前管线签名 + 旋转 + 忽略区）。
+                    // 本次运行的内容指纹在开始时算定：meta 落盘与断点认账同一口径（书本体 + 当前管线签名 + 旋转 + 忽略区）。
                     job.cacheFingerprint = ComputeOcrFingerprint(
                         g_bookPath, g_pipe.Signature(), g_rot,
                         FormatIgnoreRects(LoadCurrentIgnoreRects()));
@@ -6580,10 +6195,7 @@ void DoOcrBatch() {
         stem = dot == std::wstring::npos ? file : file.substr(0, dot);
     }
     g_batch.baseName = stem + L"_OCR";
-    // 断点探测（v1.6.4 C3）：meta 须为 v2 且内容指纹一致才认缓存——
-    // 同路径换书、改图像处理参数/旋转/忽略区都会使指纹不合、旧断点
-    // 作废（明确写进 note，不静默续用、不混用）。指纹输入与「开始」
-    // 时算定的 job.cacheFingerprint 同一口径。
+    // 断点探测：meta 须为 v2 且内容指纹一致才认缓存——同路径换书、改图像处理参数/旋转/忽略区都会使指纹不合、旧断点作废（明确写进 note，不静默续用、不混用）。指纹输入与「开始」时算定的 job.cacheFingerprint 同一口径。
     g_batch.cacheFingerprint = ComputeOcrFingerprint(
         g_bookPath, g_pipe.Signature(), g_rot, FormatIgnoreRects(LoadCurrentIgnoreRects()));
     OcrCacheMeta meta;
@@ -6639,7 +6251,7 @@ void DoOcrBatch() {
                             g_main, OcrBatchDlgProc, 0);
 }
 
-// ---------- 三期第二块：忽略区域管理 ----------
+// ---------- 忽略区域管理 ----------
 std::vector<IgnoreRect> g_ignoreEdit;
 
 void IgnoreDlgRefill(HWND hwnd) {
@@ -6715,8 +6327,7 @@ void DoOcrIgnoreManager() {
     }
 }
 
-// 本书来源是否有可写的 BookContents.dat：文件夹与 UVZ/ZIP 包可以，
-// TIFF/PDF/DjVu 单文件来源没有（与目录编辑器同一口径）。
+// 本书来源是否有可写的 BookContents.dat：文件夹与 UVZ/ZIP 包可以，TIFF/PDF/DjVu 单文件来源没有（与目录编辑器同一口径）。
 bool BookHasWritableContents() {
     if (!g_book) return false;
     DWORD attr = GetFileAttributesW(g_bookPath.c_str());
@@ -6726,11 +6337,8 @@ bool BookHasWritableContents() {
     return !(ext == L".tif" || ext == L"iff" || ext == L".pdf" || ext == L"jvu");
 }
 
-// ---------- 三期第二块：目录页生成目录 ----------
-// 写回路径与目录编辑器一致（WriteBookContents -> 包内替换/文件夹写文件），
-// 写成功后由调用方走 forceReload 原地刷新。.bak 口径由 makeBackup 决定：
-// OCR 生成目录沿用目录编辑器的备份行为；「从网络获取书签」按 Judy 指示
-// 不生成备份（v1.6.5——文件夹源不留 .dat.bak、包源不留 .uvz.bak）。
+// ---------- 目录页生成目录 ----------
+// 写回路径与目录编辑器一致（WriteBookContents -> 包内替换/文件夹写文件），写成功后由调用方走 forceReload 原地刷新。.bak 口径由 makeBackup 决定：OCR 生成目录沿用目录编辑器的备份行为；「从网络获取书签」不生成备份（经 g_tocGenNoBackup 区分）。
 bool SaveTocEntriesToBook(const std::vector<TocEntry>& entries, std::wstring& err,
                           bool makeBackup) {
     std::vector<uint8_t> bytes = WriteBookContents(entries);
@@ -6752,7 +6360,7 @@ bool SaveTocEntriesToBook(const std::vector<TocEntry>& entries, std::wstring& er
 
 std::vector<TocEntry> g_tocGen;
 bool g_tocGenMulti = false;
-bool g_tocGenNoBackup = false; // 预览写回不备份开关：仅「从网络获取书签」置 true（v1.6.5）
+bool g_tocGenNoBackup = false; // 预览写回不备份开关：仅「从网络获取书签」置 true
 
 void TocGenRefill(HWND hwnd, int select) {
     HWND list = GetDlgItem(hwnd, 2960);
@@ -6816,8 +6424,7 @@ INT_PTR CALLBACK OcrTocGenDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
                     e.title = buf;
                     e.page = static_cast<int>(pg);
                     e.depth = static_cast<int>(dp);
-                    // field5 不动：它是 PageType 存储值（恒 5），与页码无关
-                    // （v1.6.4 修 A1——此前误写成页码，污染写出的 dat）。
+                    // field5 不动：它是 PageType 存储值（恒 5），与页码无关（此前误写成页码会污染写出的 dat）。
                     TocGenRefill(hwnd, static_cast<int>(sel));
                     return TRUE;
                 }
@@ -6855,7 +6462,7 @@ INT_PTR CALLBACK OcrTocGenDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
                     GetDlgItemTextW(hwnd, 2968, obuf, static_cast<int>(std::size(obuf)));
                     int offset = _wtoi(obuf);
                     std::vector<TocEntry> finalEntries = g_tocGen;
-                    ApplyTocPageOffset(finalEntries, offset); // 只动页码，不碰 field5（A1）
+                    ApplyTocPageOffset(finalEntries, offset); // 只动页码，不碰 field5
                     std::wstring confirmText =
                         L"将以 " + std::to_wstring(finalEntries.size()) +
                         (g_tocGenNoBackup
@@ -6883,9 +6490,7 @@ INT_PTR CALLBACK OcrTocGenDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     return FALSE;
 }
 
-// 目录预览/编辑对话框（OCR 生成目录与「从网络获取书签」共用同一交互）：
-// g_tocGen 为待预览条目、g_tocGenMulti 为多栏警告开关。确认写回后走
-// forceReload 原地刷新（书不关、位置不变）。返回 true = 已写回。
+// 目录预览/编辑对话框（OCR 生成目录与「从网络获取书签」共用同一交互）：g_tocGen 为待预览条目、g_tocGenMulti 为多栏警告开关。确认写回后走 forceReload 原地刷新（书不关、位置不变）。返回 true = 已写回。
 bool ShowTocGenPreview(const wchar_t* title, const wchar_t* note) {
     TemplateBuilder t;
     BeginDlgTemplate(t, title, 440, 300, 17);
@@ -6965,12 +6570,8 @@ void DoOcrTocGen() {
         L"本功能仅支持单栏目录页。页码为目录页上的印刷页码；如与本书页序有偏移，写回前用「页码偏移」统一调整。写回将替换本书现有目录（自动备份）。");
 }
 
-// ---------- v1.6.3：从网络获取书签（超星 cat2xml 按 SS 取目录） ----------
-// 协议与失败形态见 nettoc.h。SS 来源 = BookInfo.dat 的「SS号」键（写出
-// 侧 16 键约定）；缺失/不合法时弹输入框（预填原值、可改）。拉取在工作
-// 线程跑（NetTocRunFetch），进度框可取消；成功后与 OCR 生成目录共用
-// 同一预览/编辑框，写回路径与原地刷新口径一致；.bak 例外——网络书签
-// 写回不生成备份（Judy 指示，v1.6.5，经 g_tocGenNoBackup 区分）。
+// ---------- 从网络获取书签（超星 cat2xml 按 SS 取目录） ----------
+// 协议与失败形态见 nettoc.h。SS 来源 = BookInfo.dat 的「SS号」键（写出侧 16 键约定）；缺失/不合法时弹输入框（预填原值、可改）。拉取在工作线程跑（NetTocRunFetch），进度框可取消；成功后与 OCR 生成目录共用同一预览/编辑框，写回路径与原地刷新口径一致；.bak 例外——网络书签写回不生成备份（经 g_tocGenNoBackup 区分）。
 std::wstring g_netSsInit;
 std::string g_netSsResult;
 NetTocFetchJob* g_netJob = nullptr;
@@ -7108,7 +6709,7 @@ void DoNetToc() {
             size_t count = job.entries.size();
             g_tocGen = std::move(job.entries);
             g_tocGenMulti = false;
-            g_tocGenNoBackup = true; // 网络书签写回不生成备份（Judy 指示，v1.6.5）
+            g_tocGenNoBackup = true; // 网络书签写回不生成备份
             std::wstring note = L"目录来自超星书目服务（SS " + ssW + L"，共 " +
                                 std::to_wstring(count) +
                                 L" 条）。页码为书目记录的正文页号；如与本书页序有偏移，"
@@ -7238,7 +6839,7 @@ bool g_savePipeApply = true;
 INT_PTR CALLBACK SavePipeOptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd);
             CheckDlgButton(hwnd, 2800, BST_CHECKED);
             return TRUE;
@@ -7288,9 +6889,7 @@ void DoSavePage() {
             if (wcschr(L"\\/:*?\"<>|", c)) c = L'_';
         size_t dot = def.rfind(L'.');
         if (dot != std::wstring::npos) def = def.substr(0, dot);
-        // 页名来自书内文件名、无长度约束：wstring 拼接 + 显式截断后
-        // 有界拷入（v1.6.4 B10，与 v1.6.2 书签两处同一改法；原定长
-        // swprintf_s 拼用户串在超长页名下会触发 UCRT 约束违反）。
+        // 页名来自书内文件名、无长度约束：wstring 拼接 + 显式截断后有界拷入（原定长 swprintf_s 拼用户串在超长页名下会触发 UCRT 约束违反）。
         std::wstring defName = def + L".jpg";
         if (defName.size() > 120) defName = defName.substr(0, 120) + L"…";
         size_t n = std::min(defName.size(), std::size(file) - 1);
@@ -7306,7 +6905,7 @@ void DoSavePage() {
     ofn.nMaxFile = static_cast<DWORD>(std::size(file));
     ofn.lpstrDefExt = L"jpg";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_ENABLEHOOK | OFN_EXPLORER;
-    ofn.lpfnHook = CenterOfnHookProc; // v1.4.2：弹窗居中通则
+    ofn.lpfnHook = CenterOfnHookProc; // 弹窗居中通则
     if (!GetSaveFileNameW(&ofn)) return;
     GUID fmt = GUID_ContainerFormatJpeg;
     const wchar_t* ext = L".jpg";
@@ -7328,13 +6927,12 @@ void DoSavePage() {
 }
 
 // ---------- 文件：打印 ----------
-// 打印内容 = 当前显示状态的页图（GetPageBitmap，含当前旋转），按纸面适配；
-// 页集计算走 viewlogic 的 ComputePrintPages（有原生测试覆盖）。
+// 打印内容 = 当前显示状态的页图（GetPageBitmap，含当前旋转），按纸面适配；页集计算走 viewlogic 的 ComputePrintPages（有原生测试覆盖）。
 struct PrintCfg {
     int mode = 0;    // 0 全部 1 当前页 2 范围
     int parity = 0;  // 0 全部 1 奇数页 2 偶数页
     bool twoUp = false;
-    bool noPipe = false; // 二期：不应用图像处理（页集回到源页口径）
+    bool noPipe = false; // 不应用图像处理（页集回到源页口径）
     int from = 1, to = 1;
 };
 PrintCfg g_printCfg;
@@ -7358,7 +6956,7 @@ void PrintRefreshLabel(HWND hwnd) {
 INT_PTR CALLBACK PrintOptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             PrintRefreshLabel(hwnd);
             CheckDlgButton(hwnd, 2500, g_printCfg.mode == 0 ? BST_CHECKED : BST_UNCHECKED);
@@ -7466,7 +7064,7 @@ void DoPrint() {
     pd.lStructSize = sizeof(pd);
     pd.hwndOwner = g_main;
     pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS | PD_ENABLEPRINTHOOK;
-    pd.lpfnPrintHook = CenterPrintHookProc; // v1.4.2：弹窗居中通则
+    pd.lpfnPrintHook = CenterPrintHookProc; // 弹窗居中通则
     pd.nCopies = 1;
     if (!PrintDlgW(&pd)) return; // 用户在系统对话框里取消
     HDC dc = pd.hDC;
@@ -7501,7 +7099,7 @@ void DoPrint() {
                             bh = img.h;
                         }
                     } else if (GetSrcBitmapRaw(pidx, bmp, bw, bh)) {
-                        // 原始页图路径（一期口径：源页 + 当前旋转）
+                        // 原始页图路径（源页 + 当前旋转）
                     }
                     if (bmp) {
                         PrintRect slotR = PrintSlotRect(paperW, paperH, margin,
@@ -7565,10 +7163,10 @@ void SetFullscreen(bool on) {
     LayoutMain();
 }
 
-// ---------- 工具：转 PDF（第二块原样） ----------
+// ---------- 工具：转 PDF ----------
 struct ExportRange {
     int from = 1, to = 1, total = 0;
-    bool noPipe = false; // 二期：不应用图像处理
+    bool noPipe = false; // 不应用图像处理
 };
 ExportRange g_expRange;
 
@@ -7585,7 +7183,7 @@ void ExportRangeRefreshLabel(HWND hwnd) {
 INT_PTR CALLBACK ExportRangeDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             CheckDlgButton(hwnd, 1415, g_expRange.noPipe ? BST_CHECKED : BST_UNCHECKED);
             EnableWindow(GetDlgItem(hwnd, 1415), PipeOn() ? TRUE : FALSE);
@@ -7629,7 +7227,7 @@ struct ExportJob {
     Book* book = nullptr;
     std::wstring out;
     size_t from = 0, to = 0;
-    bool usePipe = false; // 二期：走管线渲染 -> ExportPdfFromImages
+    bool usePipe = false; // 走管线渲染 -> ExportPdfFromImages
     bool cancel = false;
     bool ok = false;
     std::wstring err;
@@ -7640,7 +7238,7 @@ INT_PTR CALLBACK ExportProgDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* job = reinterpret_cast<ExportJob*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
             job = reinterpret_cast<ExportJob*>(lp);
@@ -7669,8 +7267,7 @@ INT_PTR CALLBACK ExportProgDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return !job->cancel;
             };
             if (job->usePipe) {
-                // 管线路径：逐显示页全分辨率渲染 -> JPEG（白底合成）-> 组装 PDF；
-                // 大纲按显示页换算（分割半页计入页序）。
+                // 管线路径：逐显示页全分辨率渲染 -> JPEG（白底合成）-> 组装 PDF；大纲按显示页换算（分割半页计入页序）。
                 std::vector<PdfPageImage> pages;
                 size_t total = job->to - job->from + 1;
                 bool fail = false;
@@ -7697,9 +7294,7 @@ INT_PTR CALLBACK ExportProgDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (!fail && !job->cancel && job->book) {
                     std::vector<PdfOutlineItem> outline;
-                    // 前置段大纲（与直接路径一致：有 dat 时按 PlanFrontTocItems
-                    // 合成，目标页按显示页换算，只在 [job->from, job->to] 内时收入；
-                    // 去重口径同直接路径：topTitles 只计有有效目标的 dat 顶层条目）。
+                    // 前置段大纲（与直接路径一致：有 dat 时按 PlanFrontTocItems 合成，目标页按显示页换算，只在 [job->from, job->to] 内时收入；去重口径同直接路径：topTitles 只计有有效目标的 dat 顶层条目）。
                     if (job->book->hasContentsDat) {
                         std::set<std::wstring> topTitles;
                         for (size_t i = 0; i < job->book->toc.size(); ++i)
@@ -7802,7 +7397,7 @@ void DoExportPdf() {
     ofn.nMaxFile = static_cast<DWORD>(fileBuf.size());
     ofn.lpstrDefExt = L"pdf";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_ENABLEHOOK | OFN_EXPLORER;
-    ofn.lpfnHook = CenterOfnHookProc; // v1.4.2：弹窗居中通则
+    ofn.lpfnHook = CenterOfnHookProc; // 弹窗居中通则
     if (!GetSaveFileNameW(&ofn)) return;
 
     ExportJob job;
@@ -7824,7 +7419,7 @@ void DoExportPdf() {
     }
 }
 
-// ---------- 工具：批量导出图片（二期 ⑪） ----------
+// ---------- 工具：批量导出图片 ----------
 // 整本（或范围）套用当前预设全分辨率出图到文件夹；可勾选不应用图像处理。
 struct ImgExpCfg {
     int fmt = 0; // 0 PNG 1 JPG
@@ -7842,7 +7437,7 @@ int ImgExpEffTotal() {
 INT_PTR CALLBACK ImgExpDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             CheckDlgButton(hwnd, 2700, g_imgExp.fmt == 0 ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hwnd, 2701, g_imgExp.fmt == 1 ? BST_CHECKED : BST_UNCHECKED);
@@ -7902,7 +7497,7 @@ INT_PTR CALLBACK ImgExpProgDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* job = reinterpret_cast<ImgExpJob*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
             job = reinterpret_cast<ImgExpJob*>(lp);
@@ -8022,8 +7617,7 @@ void DoExportImages() {
     t.Item(WS_CHILD | WS_VISIBLE, 130, 56, 80, 16, IDCANCEL, 0x0080, L"取消");
     DialogBoxIndirectParamW(g_inst, reinterpret_cast<const DLGTEMPLATE*>(t.b.data()), g_main,
                             ImgExpProgDlgProc, reinterpret_cast<LPARAM>(&job));
-    // 完成文案：目录串无长度约束，改 wstring 拼接 + 显式截断（v1.6.4
-    // B10；原 wchar_t[512] + swprintf_s 拼用户路径同为 UCRT 约束违反类）。
+    // 完成文案：目录串无长度约束，改 wstring 拼接 + 显式截断（原 wchar_t[512] + swprintf_s 拼用户路径同为 UCRT 约束违反类）。
     std::wstring dirShown = dir;
     if (dirShown.size() > 400) dirShown = dirShown.substr(0, 400) + L"…";
     std::wstring msg;
@@ -8041,18 +7635,13 @@ void DoExportImages() {
                 job.failed == 0 ? MB_ICONINFORMATION : MB_ICONWARNING);
 }
 
-// ---------- 工具：图像处理对话框（二期 ⑫） ----------
-// 布局：左参数、右预览；滑杆与下拉框用代码创建（模板只支持预置类）。
-// 控件 ID：滑杆 2660-2671、预设下拉 2682、底色下拉 2683、预览 2650。
-// v1.3.0 数值控件改造：每个滑杆配「－ 步进钮＋数值框＋＋ 步进钮」三件套
-// （代码创建）：数值框 ID = 2800+序号*3、－ = +1、＋ = +2（序号见
-// kPipeSliders）；数值框可键入确切值（回车/失焦提交、超界钳制），步进
-// 按参数粒度。角度微调框（2616）配步进钮 2890/2891（0.10°）。
+// ---------- 工具：图像处理对话框 ----------
+// 布局：左参数、右预览；滑杆与下拉框用代码创建（模板只支持预置类）。控件 ID：滑杆 2660-2671、预设下拉 2682、底色下拉 2683、预览 2650。每个滑杆配「－ 步进钮＋数值框＋＋ 步进钮」三件套（代码创建）：数值框 ID = 2800+序号*3、－ = +1、＋ = +2（序号见 kPipeSliders）；数值框可键入确切值（回车/失焦提交、超界钳制），步进按参数粒度。角度微调框（2616）配步进钮 2890/2891（0.10°）。
 enum {
     PID_S_ILLUM = 2660, PID_S_CROP, PID_S_BRIGHT, PID_S_CONTRAST, PID_S_GAMMA,
     PID_S_DESPECK, PID_S_USMAMT, PID_S_USMRAD, PID_S_BINWIN, PID_S_BINOFF, PID_S_SPLIT,
     PID_S_INK, PID_S_DEWARP,
-    // v1.6.1 分支新增：色阶五滑杆（2673-2677）、二值化块大小/C（2678/2679）
+    // 色阶五滑杆（2673-2677）、二值化块大小/C（2678/2679）
     PID_S_LVL_INB, PID_S_LVL_INW, PID_S_LVL_GAM, PID_S_LVL_OUTB, PID_S_LVL_OUTW,
     PID_S_BINBLK, PID_S_BINC,
     PID_C_PRESET = 2682, PID_C_BG = 2683,
@@ -8078,8 +7667,7 @@ const PipeSliderCfg kPipeSliders[] = {
     {PID_S_BINWIN, 3, 99, 2, 0, true},    {PID_S_BINOFF, -30, 30, 1, 1, false},
     {PID_S_SPLIT, -100, 100, 5, 1, false}, {PID_S_INK, 0, 100, 5, 0, false},
     {PID_S_DEWARP, 0, 100, 5, 0, false},
-    // v1.6.1 分支新增（序号 13-19，三件套 ID 顺延）：色阶五参数（编辑
-    // 当前色调通道的一组）、二值化 OpenCV 法的块大小（奇数吸附）与 C。
+    // 序号 13-19（三件套 ID 顺延）：色阶五参数（编辑当前色调通道的一组）、二值化 OpenCV 法的块大小（奇数吸附）与 C。
     {PID_S_LVL_INB, 0, 254, 1, 0, false}, {PID_S_LVL_INW, 1, 255, 1, 0, false},
     {PID_S_LVL_GAM, 10, 999, 5, 2, false}, {PID_S_LVL_OUTB, 0, 255, 1, 0, false},
     {PID_S_LVL_OUTW, 0, 255, 1, 0, false},
@@ -8183,8 +7771,7 @@ void PipeDlgCommitEdit(HWND dlg, int editId) {
     PipeDlgSyncEdit(dlg, editId, true);
     PipeDlgChanged(dlg);
 }
-// 数值框子类：回车提交、Esc 还原（都吃掉消息，不触发对话框缺省按钮
-// 「确定」）；失焦经父窗口延迟提交（避开焦点切换中途刷新预览）。
+// 数值框子类：回车提交、Esc 还原（都吃掉消息，不触发对话框缺省按钮「确定」）；失焦经父窗口延迟提交（避开焦点切换中途刷新预览）。
 LRESULT CALLBACK PipeEditSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR subId,
                                  DWORD_PTR ref) {
     if (msg == WM_KEYDOWN && (wp == VK_RETURN || wp == VK_ESCAPE)) {
@@ -8229,13 +7816,11 @@ void PipeDlgMakeTrioAt(HWND parent, int idx, int x, int y) {
     PipeDlgMakeBtn(parent, RECT{x + 52, y, x + 66, y + 12}, PipeBtnId(idx, 2), L"+");
 }
 
-// ---------- 色调组（v1.6.1 分支新增）：通道切换与曲线编辑 ----------
+// ---------- 色调组：通道切换与曲线编辑 ----------
 int PipeDlgSliderPos(HWND hwnd, int id); // 前置声明（定义在本节之后）
 void PipeDlgSetSlider(HWND hwnd, int id, int pos);
 void PipeDlgSyncEdit(HWND dlg, int editId, bool force);
-// 色阶五滑杆只显示「当前编辑通道」的一组参数：切通道前先把滑杆现值
-// 存回旧通道，再把新通道的值载入滑杆（ReadControls 的全量读取只认
-// g_pipeDlg.toneChannel，不读通道下拉本身，避免切换瞬间串通道）。
+// 色阶五滑杆只显示「当前编辑通道」的一组参数：切通道前先把滑杆现值存回旧通道，再把新通道的值载入滑杆（ReadControls 的全量读取只认 g_pipeDlg.toneChannel，不读通道下拉本身，避免切换瞬间串通道）。
 void PipeDlgReadToneLevels(HWND hwnd) {
     auto& st = g_pipeDlg;
     LevelsParams& lv = st.p.levels[st.toneChannel];
@@ -8269,11 +7854,9 @@ void PipeDlgWriteToneControls(HWND hwnd) {
     // 数值框跟随新载入的滑杆值（强制刷新，不受焦点守卫影响）。
     for (int idx = 13; idx <= 17; ++idx) PipeDlgSyncEdit(hwnd, PipeEditId(idx), true);
 }
-// 当前预览页的灰度直方图（原始页图、管线处理前，与预览同源下采样）：
-// 曲线编辑器的底图数据源（Photoshop 显示输入直方图的同口径）。
+// 当前预览页的灰度直方图（原始页图、管线处理前，与预览同源下采样）：曲线编辑器的底图数据源。
 void PipeDlgComputeHist(uint32_t hist[256]);
-// 曲线编辑子对话框（定义在管线对话框之后）：编辑 work 副本，IDOK 才
-// 写回。hist 为打开瞬间的直方图快照。
+// 曲线编辑子对话框（定义在管线对话框之后）：编辑 work 副本，IDOK 才写回。hist 为打开瞬间的直方图快照。
 struct CurveEditRequest {
     std::vector<CurvePoint>* pts = nullptr; // [in/out] 目标通道点列
     int channel = 0;
@@ -8364,8 +7947,7 @@ void PipeDlgReadControls(HWND hwnd) {
 }
 
 void PipeDlgUpdateLabels(HWND hwnd) {
-    // v1.3.0：旧静态值标签（2671-2679）已改为可编辑数值框；刷新 = 把各
-    // 数值框同步到滑杆现值（正在编辑的框跳过，不抢用户输入）。
+    // 刷新 = 把各数值框同步到滑杆现值（正在编辑的框跳过，不抢用户输入；旧静态值标签已改为可编辑数值框）。
     PipeDlgSyncAllEdits(hwnd, false);
 }
 
@@ -8521,7 +8103,7 @@ INT_PTR CALLBACK PipeDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto& st = g_pipeDlg;
     switch (msg) {
         case WM_INITDIALOG:
-            CenterDialog(hwnd); // v1.4.2：弹窗居中通则
+            CenterDialog(hwnd); // 弹窗居中通则
             ApplyUiFont(hwnd); {
             PipeDlgMakeCombo(hwnd, RECT{44, 4, 140, 16}, PID_C_PRESET);
             HWND preset = GetDlgItem(hwnd, PID_C_PRESET);
@@ -8540,7 +8122,7 @@ INT_PTR CALLBACK PipeDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(bgc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"白色"));
             SendMessageW(bgc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"灰色"));
             SendMessageW(bgc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"黑色"));
-            // v1.6.1 分支新增：色调通道下拉（二值化方法下拉同处创建）。
+            // 色调通道下拉（二值化方法下拉同处创建）。
             PipeDlgMakeCombo(hwnd, RECT{302, 258, 398, 270}, PID_C_TONECH);
             HWND tch = GetDlgItem(hwnd, PID_C_TONECH);
             SendMessageW(tch, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"亮度"));
@@ -8554,8 +8136,7 @@ INT_PTR CALLBACK PipeDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(bmc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"OpenCV 均值"));
             SendMessageW(bmc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"OpenCV 高斯"));
             SendMessageW(bmc, CB_SETCURSEL, st.p.binMethod, 0);
-            // 滑杆范围与 kPipeSliders 一致（照度旧范围 0..200 与参数钳制
-            // 0..100 不符，v1.3.0 一并改正）。
+            // 滑杆范围与 kPipeSliders 一致（照度范围须与参数钳制 0..100 对齐）。
             PipeDlgMakeSlider(hwnd, RECT{84, 48, 172, 62}, PID_S_ILLUM, 0, 100, st.p.illumStrength);
             PipeDlgMakeSlider(hwnd, RECT{84, 92, 172, 106}, PID_S_CROP, 0, 20, st.p.cropMarginPct);
             PipeDlgMakeSlider(hwnd, RECT{84, 107, 172, 121}, PID_S_INK, 0, 100, st.p.inkStrength);
@@ -8584,7 +8165,7 @@ INT_PTR CALLBACK PipeDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             PipeDlgMakeTrio(hwnd, 0, 49);   // 照度
             PipeDlgMakeTrio(hwnd, 1, 93);   // 裁边边距
             PipeDlgMakeTrio(hwnd, 11, 108); // 墨色加深
-            PipeDlgMakeTrio(hwnd, 12, 123); // 曲面展平（v1.4.0 实验）
+            PipeDlgMakeTrio(hwnd, 12, 123); // 曲面展平
             PipeDlgMakeTrio(hwnd, 2, 167);  // 亮度
             PipeDlgMakeTrio(hwnd, 3, 181);  // 对比度
             PipeDlgMakeTrio(hwnd, 4, 195);  // 伽马
@@ -8763,16 +8344,13 @@ void DoPipeDialog() {
     g_pipeDlg.disp = g_cur >= 0 ? g_cur : 0;
     g_pipeDlg.preview = nullptr;
     TemplateBuilder t;
-    // v1.6.1 分支：对话框 387->434 高——色调组（色阶＋曲线）置于预览
-    // 下方右侧（预览高 321->236），清理组加二值化方法行与块大小/C 两
-    // 行（组高 +30），结构组随之下移 36。cdit 须与 t.Item 数一致（51）。
+    // 对话框高 387->434：色调组（色阶＋曲线）置于预览下方右侧（预览高 321->236），清理组加二值化方法行与块大小/C 两行（组高 +30），结构组随之下移 36。cdit 须与 t.Item 数一致（51）。
     BeginDlgTemplate(t, L"图像处理", 548, 434, 51);
     // 左：预设行
     t.Item(WS_CHILD | WS_VISIBLE, 8, 8, 34, 10, 2690, 0x0082, L"预设：");
     t.Item(WS_CHILD | WS_VISIBLE, 146, 5, 64, 14, 2601, 0x0080, L"存为缺省");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 8, 22, 150, 12, 2602, 0x0080, L"启用图像处理");
-    // 左：处理组（v1.3.0 加墨色加深行；v1.4.0 加曲面展平行，组高 +15，
-    // 以下各组整体下移 15；值标签全改数值三件套，代码创建）
+    // 左：处理组（墨色加深、曲面展平两行；值标签全改数值三件套，代码创建）
     t.Item(WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 8, 38, 252, 111, 2691, 0x0080, L"处理");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 16, 49, 64, 12, 2611, 0x0080, L"照度修正");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 16, 64, 64, 12, 2614, 0x0080, L"自动纠斜");
@@ -8789,8 +8367,7 @@ void DoPipeDialog() {
     t.Item(WS_CHILD | WS_VISIBLE, 16, 167, 26, 10, 2696, 0x0082, L"亮度");
     t.Item(WS_CHILD | WS_VISIBLE, 16, 181, 32, 10, 2697, 0x0082, L"对比度");
     t.Item(WS_CHILD | WS_VISIBLE, 16, 195, 26, 10, 2698, 0x0082, L"伽马");
-    // 左：清理组（锐化/二值化拆双行，半径/偏移各占一行配三件套；
-    // v1.6.1 分支加方法下拉行（与二值化勾选同行）与块大小/C 两行）
+    // 左：清理组（锐化/二值化拆双行，半径/偏移各占一行配三件套；加方法下拉行与块大小/C 两行）
     t.Item(WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 8, 231, 252, 136, 2699, 0x0080, L"清理");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 16, 348, 64, 12, 2646, 0x0080, L"去网纹");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 16, 243, 56, 12, 2630, 0x0080, L"去噪点");
@@ -8801,15 +8378,14 @@ void DoPipeDialog() {
     t.Item(WS_CHILD | WS_VISIBLE, 16, 303, 44, 10, 2687, 0x0082, L"偏移");
     t.Item(WS_CHILD | WS_VISIBLE, 16, 318, 36, 10, 2629, 0x0082, L"块大小");
     t.Item(WS_CHILD | WS_VISIBLE, 16, 333, 20, 10, 2631, 0x0082, L"C");
-    // 左：结构组（v1.6.1 分支随清理组增高下移 36）
+    // 左：结构组
     t.Item(WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 8, 377, 252, 40, 2685, 0x0080, L"结构");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 16, 387, 64, 12, 2640, 0x0080, L"双页分割");
     t.Item(WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 16, 403, 64, 12, 2642, 0x0080, L"强制透明");
     t.Item(WS_CHILD | WS_VISIBLE, 84, 404, 24, 10, 2686, 0x0082, L"底色");
-    // 右：预览与导航（预览高 321->236，下方让给色调组）
+    // 右：预览与导航（预览高 236，下方让给色调组）
     t.Item(WS_CHILD | WS_VISIBLE | WS_BORDER | SS_BITMAP, 268, 6, 272, 236, 2650, 0x0082, L"");
-    // 右下：色调组（v1.6.1 分支新增：通道下拉＋色阶五滑杆＋曲线行；
-    // 滑杆/三件套/下拉由代码创建，模板只放组框、标签与两个按钮）
+    // 右下：色调组（通道下拉＋色阶五滑杆＋曲线行；滑杆/三件套/下拉由代码创建，模板只放组框、标签与两个按钮）
     t.Item(WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 268, 248, 272, 128, 2689, 0x0080, L"色调");
     t.Item(WS_CHILD | WS_VISIBLE, 276, 260, 24, 10, 2647, 0x0082, L"通道");
     t.Item(WS_CHILD | WS_VISIBLE, 446, 257, 86, 13, PID_B_TONERESET, 0x0080, L"重置本通道");
@@ -8833,12 +8409,8 @@ void DoPipeDialog() {
     if (r == IDOK) OnPipeParamsChanged();
 }
 
-// ---------- 曲线编辑器（v1.6.1 分支新增） ----------
-// 交互定版：左键点空白处加锚点并立即拖拽；拖锚点改形（内点 x 夹在
-// 相邻锚点之间，端点 x 锁定 0/255、仅 y 可动）；双击或右击锚点删除
-// （端点不可删）；Delete 键删选中内点；「重置为对角线」清空回恒等。
-// 绘制：直方图底图（当前预览页原始灰度，平方根标尺）＋对角参考线＋
-// 由 BuildCurveLut 逐点连成的实际 LUT 曲线（所见即所得）。
+// ---------- 曲线编辑器 ----------
+// 交互：左键点空白处加锚点并立即拖拽；拖锚点改形（内点 x 夹在相邻锚点之间，端点 x 锁定 0/255、仅 y 可动）；双击或右击锚点删除（端点不可删）；Delete 键删选中内点；「重置为对角线」清空回恒等。绘制：直方图底图（当前预览页原始灰度，平方根标尺）＋对角参考线＋由 BuildCurveLut 逐点连成的实际 LUT 曲线。
 struct CurveEditSession {
     std::vector<CurvePoint> work;
     uint32_t hist[256] = {0};
@@ -9361,12 +8933,7 @@ void LayoutMain() {
 }
 
 // ---------- 框选（视图拖拽选区，OCR 与忽略区域共用） ----------
-// 模式由工具菜单「框选 OCR」或「忽略区域」进入：视图内拖出矩形（XOR
-// 橡皮筋），抬起时以拖起手点命中的显示页为目标页，选区按该页屏幕矩
-// 形钳制并换算成分数坐标。OCR 用途走全分辨率渲染 + 裁剪 + 识别公共
-// 流程；忽略区域用途把选区经同一渲染的 xform 映回源页千分比坐标、
-// 追加到本书的忽略区域表并持久化。Esc（经主窗口加速键 IDM_FSEXIT
-// 转交）或右键取消。
+// 模式由工具菜单「框选 OCR」或「忽略区域」进入：视图内拖出矩形（XOR 橡皮筋），抬起时以拖起手点命中的显示页为目标页，选区按该页屏幕矩形钳制并换算成分数坐标。OCR 用途走全分辨率渲染 + 裁剪 + 识别公共流程；忽略区域用途把选区经同一渲染的 xform 映回源页千分比坐标、追加到本书的忽略区域表并持久化。Esc（经主窗口加速键 IDM_FSEXIT 转交）或右键取消。
 bool g_ocrRegionMode = false;
 bool g_regionForIgnore = false; // 本次框选的用途：false=OCR true=忽略区域
 bool g_ocrDrag = false;
@@ -9509,8 +9076,7 @@ void FinishOcrRegion(POINT a, POINT b) {
     int cx1 = std::clamp(static_cast<int>(fx1 * img.w + 0.5), cx0 + 1, img.w);
     int cy0 = std::clamp(static_cast<int>(fy0 * img.h), 0, img.h - 1);
     int cy1 = std::clamp(static_cast<int>(fy1 * img.h + 0.5), cy0 + 1, img.h);
-    // 选区原点先进页面图坐标，再叠加页面 xform 的偏移（RenderPageFullRes
-    // 输出图未缩放，inScale 仍为 1，两级偏移可直接相加）。
+    // 选区原点先进页面图坐标，再叠加页面 xform 的偏移（RenderPageFullRes 输出图未缩放，inScale 仍为 1，两级偏移可直接相加）。
     xf.offX += cx0;
     xf.offY += cy0;
     CropInPlace(img, cx0, cy0, cx1 - cx0, cy1 - cy0);
@@ -9530,19 +9096,14 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(hwnd, &rc);
             int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
             if (cw > 0 && ch > 0) {
-                // 双缓冲：全部绘制先落离屏缓冲，最后一次 BitBlt 上屏。此前直绘
-                // 窗口 DC，屏幕先出整幅灰底、再逐页盖图，连续滚动每步都露这个
-                // 中间过程——即录屏里的明暗闪烁（第一轮修复）。
-                // 缓冲若已持有当前原点的完整帧（滚动平移刚在缓冲内备好），
-                // 直接上屏；否则经 RenderViewContent 全量渲染并记下原点。
+                // 双缓冲：全部绘制先落离屏缓冲，最后一次 BitBlt 上屏。此前直绘窗口 DC，屏幕先出整幅灰底、再逐页盖图，连续滚动每步都露这个中间过程（明暗闪烁）。缓冲若已持有当前原点的完整帧（滚动平移刚在缓冲内备好），直接上屏；否则经 RenderViewContent 全量渲染并记下原点。
                 HDC buf = s_viewBuf.Begin(dc, cw, ch);
                 if (buf) {
                     int ox = 0, oy = 0;
                     ComputeOrigin(cw, ch, ox, oy);
                     if (!s_frameValid || s_frameOx != ox || s_frameOy != oy) {
                         RenderViewContent(buf, dc, cw, ch, ps.rcPaint);
-                        // 只有整窗都绘过才敢宣称缓冲持有完整帧（局部重绘后把
-                        // 缓冲当整帧平移会把未绘区域一起搬走）。
+                        // 只有整窗都绘过才敢宣称缓冲持有完整帧（局部重绘后把缓冲当整帧平移会把未绘区域一起搬走）。
                         s_frameValid = ps.rcPaint.left <= 0 && ps.rcPaint.top <= 0 &&
                                        ps.rcPaint.right >= cw && ps.rcPaint.bottom >= ch;
                         if (s_frameValid) {
@@ -9569,10 +9130,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RebuildLayout();
             UpdateScrollbars();
             s_frameValid = false; // 缓冲将按新尺寸重建，旧帧作废
-            // 布局几何（缩放比/原点）是客户区尺寸的纯函数：尺寸一变，旧尺寸那一帧
-            // 在未新露出的区域里仍是「有效」像素，不整窗失效就会留影（最大化双影）。
-            // 整窗失效保留（防留影）；bErase=FALSE——WM_PAINT 在缓冲内整幅重填，
-            // 旧帧仍被完整帧整体替换，不需要、也不允许系统先擦一遍（闪烁）。
+            // 布局几何（缩放比/原点）是客户区尺寸的纯函数：尺寸一变，旧尺寸那一帧在未新露出的区域里仍是「有效」像素，不整窗失效就会留影（最大化双影）。整窗失效保留（防留影）；bErase=FALSE——WM_PAINT 在缓冲内整幅重填，旧帧仍被完整帧整体替换，不需要、也不允许系统先擦一遍（闪烁）。
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_SETCURSOR:
@@ -9672,11 +9230,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             int mx = std::max(0, static_cast<int>(si.nMax) - static_cast<int>(si.nPage) + 1);
             pos = std::clamp(pos, 0, mx);
-            // 必须把新位置写回 si.nPos 再 SetScrollInfo：si 是 GetScrollInfo
-            // 取回的旧值，SIF_ALL 含 SIF_POS，原样回设会把滚动条位置打回
-            // 旧值——拇指 snap 回弹，且系统侧位置与 g_sx/g_sy 从此不一致，
-            // 后续 THUMBTRACK/系统滚动反馈都以错值为基准（真机双页连滚
-            // 跳动的一环；Wine 对此不敏感，真机滚动条严格按 nPos 走）。
+            // 必须把新位置写回 si.nPos 再 SetScrollInfo：si 是 GetScrollInfo 取回的旧值，SIF_ALL 含 SIF_POS，原样回设会把滚动条位置打回旧值——拇指 snap 回弹，且系统侧位置与 g_sx/g_sy 从此不一致，后续 THUMBTRACK/系统滚动反馈都以错值为基准。
             si.nPos = pos;
             SetScrollInfo(hwnd, bar, &si, TRUE);
             HandleScrollShift(hwnd, oldOx, oldOy); // 在缓冲内平移旧帧，只补画新露出条带
@@ -9698,9 +9252,7 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (ContScroll() || dh > vh) {
                 int oldOx = 0, oldOy = 0;
                 ComputeOrigin(rc.right - rc.left, vh, oldOx, oldOy);
-                // 步长：一格（delta=120）由 240px 降到 80px（原值的 1/3）——240px
-                // 的整块跳变本身就显顿；配合条带渲染，每格的绘制成本也同步降到
-                // 1/3。高精度滚轮/触摸板的小 delta 按比例缩放，不丢步。
+                // 步长：一格（delta=120）由 240px 降到 80px——240px 的整块跳变本身就显顿；配合条带渲染，每格的绘制成本也同步降到 1/3。高精度滚轮/触摸板的小 delta 按比例缩放，不丢步。
                 g_sy -= delta * 2 / 3;
                 UpdateScrollbars();
                 HandleScrollShift(hwnd, oldOx, oldOy); // 在缓冲内平移旧帧，只补画新露出条带
@@ -9719,8 +9271,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE: {
             g_main = hwnd; // CreateWindowEx 返回前先回填，供 BuildToolbar 等用作父窗口
-            // 高 DPI：以窗口实际所在屏的 DPI 为准（启动屏可能不是主屏），
-            // 字体先行对齐，后建的全部控件直接吃新 DPI 的度量。
+            // 高 DPI：以窗口实际所在屏的 DPI 为准（启动屏可能不是主屏），字体先行对齐，后建的全部控件直接吃新 DPI 的度量。
             {
                 UINT wd = GetDpiForWindow(hwnd);
                 if (wd > 0) g_dpi = static_cast<int>(wd);
@@ -9779,8 +9330,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_COPYDATA: {
-            // 单实例转发：第二个进程（双击 .uvz 起的）把书路径发过来，首实例
-            // 在新标签页打开并回到前台。魔数不对/数据不完整直接忽略。
+            // 单实例转发：第二个进程（双击 .uvz 起的）把书路径发过来，首实例在新标签页打开并回到前台。魔数不对/数据不完整直接忽略。
             auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lp);
             if (cds && cds->dwData == kSingleInstanceMagic && cds->lpData &&
                 cds->cbData >= sizeof(wchar_t)) {
@@ -9803,10 +9353,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break; // 落到 switch 后的 DefWindowProc（原行为无 WM_ACTIVATE 处理）
 #endif
         case WM_GETMINMAXINFO: {
-            // 最小窗口尺寸（v1.4.1）：客户区宽 ≥ 按钮区自然宽 + 间隙
-            // + 右侧簇最小宽（段下拉按下限 76 计），保证工具栏在任意
-            // 允许宽度下不重叠；高度只保底可用。工具栏未建（创建期
-            // 首查）时 ToolbarButtonsRight 给保守估计，后续查询自愈。
+            // 最小窗口尺寸：客户区宽 ≥ 按钮区自然宽 + 间隙 + 右侧簇最小宽（段下拉按下限 76 计），保证工具栏在任意允许宽度下不重叠；高度只保底可用。工具栏未建（创建期首查）时 ToolbarButtonsRight 给保守估计，后续查询自愈。
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
             int clusterMin = Scale(6) + Scale(48) + Scale(6) + Scale(kPageUnitW96) + Scale(8) + Scale(76);
             RECT wr{0, 0, ToolbarButtonsRight() + Scale(10) + clusterMin, Scale(400)};
@@ -9889,7 +9436,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 auto* ntv = reinterpret_cast<LPNMTREEVIEWW>(lp);
                 LPARAM idx = ntv->itemNew.lParam;
                 if (g_book && idx < 0) {
-                    // v1.6.6 合成前置条目：lParam = -(seg+1)，跳该段第一页。
+                    // 合成前置条目：lParam = -(seg+1)，跳该段第一页
                     int seg = static_cast<int>(-idx - 1);
                     if (seg >= 0 && seg < 8) {
                         int src = SegmentFirstPages(g_book->pages)[static_cast<size_t>(seg)];
@@ -9969,8 +9516,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     LayoutMain();
                     return 0;
                 case IDM_VIEW_PANEL: {
-                    // 工具栏缩略图按钮与「查看-左侧面板」共用此命令：
-                    // 面板开着且已在缩略图页时再点 = 收起面板；否则打开面板并切到缩略图页。
+                    // 工具栏缩略图按钮与「查看-左侧面板」共用此命令：面板开着且已在缩略图页时再点 = 收起面板；否则打开面板并切到缩略图页。
                     if (HIWORD(wp) == 0 && lp != 0) { // 来自工具栏（lParam 为按钮窗口）
                         if (g_set.showPanel && g_set.panelTab == 1) {
                             g_set.showPanel = false;
@@ -10097,7 +9643,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         SetFocus(g_view);
                         SyncZoomCombo(); // 框内回显有效倍数（模式项不显示模式名）
                         g_zoomDropSel = true;
-                        ExitZoomInteract(); // 选中即提交并回显示态（v1.4.1）
+                        ExitZoomInteract(); // 选中即提交并回显示态
                     } else if (hi == CBN_DROPDOWN) {
                         g_zoomState = ZoomBoxTransition(g_zoomState,
                                                          ZoomBoxEvent::DropdownOpen);
@@ -10110,7 +9656,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         g_zoomDropSel = false;
                     } else if (hi == CBN_KILLFOCUS) {
                         SyncZoomCombo(); // 未提交的键入在失焦时还原
-                        ExitZoomInteract(); // 失焦即回显示态（v1.4.1）
+                        ExitZoomInteract(); // 失焦即回显示态
                     }
                     return 0;
                 }
@@ -10125,7 +9671,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     return 0;
                 case IDM_ABOUT: {
-                    ShowAboutDialog(hwnd); // v1.4.1：PDFgear 式自建关于框（代 MessageBox）
+                    ShowAboutDialog(hwnd); // 自建关于框（代 MessageBox）
 #ifdef UVZ_ZOOM_PROBE
                     ZoomProbeSample("after About closed");
 #endif
@@ -10138,8 +9684,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_PDFPAGE_READY: {
-            // PDF 异步渲染完成（渲染线程 PostMessage 过来）：取回 PNG 字节，
-            // 解码入源页缓存后失效重绘；过期（书已切换）/失败结果安静丢弃。
+            // PDF 异步渲染完成（渲染线程 PostMessage 过来）：取回 PNG 字节，解码入源页缓存后失效重绘；过期（书已切换）/失败结果安静丢弃。
             uint64_t cookie = static_cast<uint64_t>(wp);
             auto it = g_pdfByCookie.find(cookie);
             if (it == g_pdfByCookie.end()) return 0;
@@ -10166,16 +9711,12 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_PIPEPAGE_READY: {
-            // 管线异步处理完成（工作线程 PostMessage 过来，LPARAM 持有结果）：
-            // 入处理缓存、擦除该页衍生缓存、尺寸变了才重排（见 OnPipePageReady）。
+            // 管线异步处理完成（工作线程 PostMessage 过来，LPARAM 持有结果）：入处理缓存、擦除该页衍生缓存、尺寸变了才重排（见 OnPipePageReady）。
             OnPipePageReady(reinterpret_cast<PipeResult*>(lp));
             return 0;
         }
         case WM_DPICHANGED: {
-            // PerMonitorV2：窗口跨到不同 DPI 的显示器。先按系统建议矩形
-            // 落位，再全量换度量：字体重建下发、工具栏图列表按新物理尺寸
-            // 重建、状态栏分栏、缩略图度量/位图作废，最后重排 + 重绘。
-            // 页面缩放百分比是内容缩放，不随 DPI 变（口径不变）。
+            // PerMonitorV2：窗口跨到不同 DPI 的显示器。先按系统建议矩形落位，再全量换度量：字体重建下发、工具栏图列表按新物理尺寸重建、状态栏分栏、缩略图度量/位图作废，最后重排 + 重绘。页面缩放百分比是内容缩放，不随 DPI 变。
             g_dpi = static_cast<int>(HIWORD(wp));
             const RECT* sug = reinterpret_cast<const RECT*>(lp);
             if (sug)
@@ -10222,7 +9763,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_set.lastBook.clear();
                 g_set.lastPage = 0;
             }
-            SaveSessionState(); // v1.1.0：多书会话（标签组 + 活动书）落盘
+            SaveSessionState(); // 多书会话（标签组 + 活动书）落盘
             SaveAllState();
             if (g_book) {
                 g_book.reset();
@@ -10251,11 +9792,7 @@ bool WriteLogFile(const wchar_t* logPath, const std::wstring& log) {
 }
 
 // ---------- --nettoc：无界面按 SS 从网络取目录 ----------
-// --nettoc <SS> <输出前缀> <日志> [页偏移]
-// 活体验收模式（v1.6.3）：走产品自身的 NetTocRunFetch 代码路径真拉一次，
-// 条目写 <前缀>.txt（每行 depth \t page \t title，UTF-8），日志记状态/
-// HTTP/条数/实际 URL。退出码：0=Ok 2=SS 不合法 3=网络失败 5=无目录
-// 6=校验未过 7=HTTP 错误 8=响应不可解析。
+// --nettoc <SS> <输出前缀> <日志> [页偏移]：走产品自身的 NetTocRunFetch 代码路径真拉一次，条目写 <前缀>.txt（每行 depth \t page \t title，UTF-8），日志记状态/HTTP/条数/实际 URL。退出码：0=Ok 2=SS 不合法 3=网络失败 5=无目录 6=校验未过 7=HTTP 错误 8=响应不可解析。
 int RunNetTocMode(const wchar_t* ssW, const wchar_t* outStem, const wchar_t* logPath,
                   const wchar_t* offsetArg) {
     std::string ss;
@@ -10307,10 +9844,7 @@ int RunNetTocMode(const wchar_t* ssW, const wchar_t* outStem, const wchar_t* log
 }
 
 // ---------- --selftest：无界面验读链 ----------
-// --ocrtest <图片> <ocrpack 目录> <输出前缀> <日志> [忽略区 x0,y0,x1,y1]
-// 无头验收模式（三期第二块）：用组件包实体引擎识别一张页图，产出
-// <前缀>.jsonl / .txt / .pdf（单页可搜索），日志记引擎名与行数。
-// Wine 下的 CER 对照即走此路（与 GUI 同一引擎、同一管线）。
+// --ocrtest <图片> <ocrpack 目录> <输出前缀> <日志> [忽略区 x0,y0,x1,y1]：无头验收模式，用组件包实体引擎识别一张页图，产出 <前缀>.jsonl / .txt / .pdf（单页可搜索），日志记引擎名与行数。
 int RunOcrTestMode(const wchar_t* imgPath, const wchar_t* packDir, const wchar_t* outStem,
                    const wchar_t* logPath, const wchar_t* ignoreArg) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -10562,9 +10096,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
         return rc;
     }
 
-    // 单实例：文件关联双击、多次双击都只留一个窗口——第二个进程把书路径
-    // 经 WM_COPYDATA 转发给首实例后退出（CLI 模式已在上面提前返回，不受影响）。
-    // 互斥体由首实例持有直至进程退出（不 CloseHandle，有意为之）。
+    // 单实例：文件关联双击、多次双击都只留一个窗口——第二个进程把书路径经 WM_COPYDATA 转发给首实例后退出（CLI 模式已在上面提前返回，不受影响）。互斥体由首实例持有直至进程退出（不 CloseHandle，有意为之）。
     HANDLE singleMutex = CreateMutexW(nullptr, FALSE, L"FolioZ-SingleInstance");
     if (singleMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND other = nullptr;
@@ -10658,9 +10190,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     RegisterClassW(&bc);
 
     int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT, ww = 1100, wh = 750;
-    // 初始窗口状态（v1.4.1）：首启（无保存矩形）默认最大化；保存的
-    // 矩形仅当仍在某台显示器的可见区内才采用（换显示器/拔副屏时回
-    // 落默认矩形 + 最大化），判据在 viewlogic::DecideInitialShow。
+    // 初始窗口状态：首启（无保存矩形）默认最大化；保存的矩形仅当仍在某台显示器的可见区内才采用（换显示器/拔副屏时回落默认矩形 + 最大化），判据在 viewlogic::DecideInitialShow。
     std::vector<WinRectI> mons;
     EnumDisplayMonitors(
         nullptr, nullptr,
@@ -10720,9 +10250,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
 #ifdef UVZ_ZOOM_PROBE
     ZoomProbeSample("wWinMain after ShowWindow");
 #endif
-    // 初始焦点显式归视图窗口：不给系统把焦点指派到工具栏控件（缩放组合
-    // 框编辑部得焦点会自动全选文本）的机会；模态框关闭后的焦点恢复也
-    // 只会回到这里（v1.3.0 焦点选区根治的源头一侧）。
+    // 初始焦点显式归视图窗口：不给系统把焦点指派到工具栏控件（缩放组合框编辑部得焦点会自动全选文本）的机会；模态框关闭后的焦点恢复也只会回到这里。
     SetFocus(g_view);
 #ifdef UVZ_ZOOM_PROBE
     ZoomProbeSample("wWinMain after SetFocus(view)");
@@ -10730,8 +10258,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     if (argc >= 2 && argv[1][0] != L'-') {
         OpenBookFromPath(argv[1]);
     } else if (g_set.restoreSession) {
-        // v1.1.0 多书会话恢复：上次打开的一组书全部重开（文件已不存在/
-        // 打开失败的静默跳过并从组里剔除），最后切到上次的活动书。
+        // 多书会话恢复：上次打开的一组书全部重开（文件已不存在/打开失败的静默跳过并从组里剔除），最后切到上次的活动书。
         SessionBooks sb = LoadSessionBooks(g_iniPath);
         if (!sb.paths.empty()) {
             for (const auto& p : sb.paths) {
@@ -10744,7 +10271,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
             }
         } else if (!g_set.lastBook.empty() &&
                    GetFileAttributesW(g_set.lastBook.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            // 旧版单书会话（无 [Session] 记录时兼容）。
+            // 无 [Session] 记录时兼容单书会话。
             OpenBookFromPath(g_set.lastBook,
                              g_set.restoreLastPage ? g_set.lastPage : 0);
         }

@@ -1,23 +1,8 @@
 #pragma once
-// OCR 子系统（三期第一块）：引擎抽象 + 结果结构 + 纯逻辑（进 uvzcore 供原生测试）。
-//
-// 结果结构契约（下一块「可搜索 PDF / jsonl / 目录页生成目录」直接吃此结构）：
-// - OcrPageResult 对应一个显示页（disp）的一次识别；imgW/imgH 是送入引擎的
-//   页面图（全分辨率、已过二期管线、含旋转）尺寸，lines[].box 坐标以该图
-//   左上为原点、单位为该图像素（半开区间 [x0,x1)×[y0,y1)）。
-// - lines 已按阅读序排列（line.order == 下标）；line.blockId 指向 blocks，
-//   blocks 按阅读序排列，block.paraId == block 下标（本轮一段一 block，
-//   段落合并初版即在此赋值；后续块若引入更细的文块/段落两级划分，只许
-//   追加字段，不改既有字段语义）。
-// - line.conf 为 0..1 的置信度；引擎不提供时（如 Windows 系统 OCR）为
-//   -1，表示「未知」——UI 的低置信低亮只对 conf>=0 且低于阈值者生效。
-// - line.vertical 表示该行是否为竖排（列）文本；result.vertical 为整页
-//   判定（多数行竖排时为真），阅读序与段落合并按此选择方向规则。
-// - 坐标回原图：result.xform 把 lines 的坐标（OCR 输入图坐标系）映射回
-//   原始源页图坐标系（未旋转、未过管线）。MapBoxToSource 做此换算；
-//   其中纠斜/展平的亚度级像素重映射不做逆变换（回原图坐标为近似值，
-//   误差在数像素内——可搜索 PDF 的文字层应优先用 OCR 输入图坐标系，
-//   它与导出页面图同系；原图坐标供与原图对照的场景使用）。
+// OCR：引擎抽象、结果结构与纯逻辑。
+// OcrPageResult 对应一个显示页；坐标以 OCR 输入图左上为原点、像素半开区间；lines 按阅读序，block.paraId == block 下标。
+// conf 为 0..1，引擎不提供时 -1（未知）；vertical 表示竖排。
+// xform 把输入图坐标映射回源页图（纠斜/展平不做逆变换，为近似值）；文字层优先用输入图坐标。
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -54,8 +39,7 @@ struct OcrBlock {
     int paraId = -1;               // 段落号（本轮 == block 下标）
 };
 
-// OCR 输入图坐标 -> 原始源页图坐标的换算记录（在 RenderPageFullRes 处与
-// 渲染同源生成：旋转 -> 管线裁边偏移 -> 分割偏移，另加 OCR 前的等比缩小）。
+// 输入图坐标 -> 源页图坐标的换算记录（旋转、裁边/分割偏移、OCR 前等比缩小）。
 struct OcrCoordXform {
     double inScale = 1.0; // OCR 输入图 = 全分辨率显示页图 × inScale（DownscaleTo 后 <1）
     int offX = 0, offY = 0; // 全分辨率显示页图原点在「旋转后源图」中的偏移（裁边+分割）
@@ -66,7 +50,7 @@ struct OcrCoordXform {
 
 // OCR 框（输入图坐标）-> 源页图坐标（四角换算后取外接框，结果钳制进源图范围）。
 OcrBox MapBoxToSource(const OcrCoordXform& xf, const OcrBox& b);
-// 源页图坐标 -> OCR 输入图坐标（正向，供测试往返校验与后续块贴回文字层）。
+// 源页图坐标 -> OCR 输入图坐标（正向）。
 OcrBox MapBoxFromSource(const OcrCoordXform& xf, const OcrBox& b);
 
 struct OcrPageResult {
@@ -87,21 +71,13 @@ OcrBox UnionBoxes(const std::vector<OcrWord>& words);
 std::wstring ComposeLineText(const std::vector<OcrWord>& words, bool cjk);
 // 整页竖排判定：行（列）框高 > 2×宽 的行占比 >= 60% 时为真。
 bool DetectVerticalPage(const std::vector<OcrLine>& lines);
-// 阅读序排序（原地重排 lines 并回填 order）：横排 = 自上而下分行组、组内
-// 自左而右；竖排 = 自右而左分列组、列内自上而下。分组容差 = 中位行高
-// （竖排时为中位列宽）的 0.5 倍，与基准脚本 bench_ocr.py 同口径。
+// 阅读序排序：横排自上而下、组内自左而右；竖排自右而左、列内自上而下；分组容差 = 中位行高（竖排为列宽）的 0.5 倍。
 void SortReadingOrder(std::vector<OcrLine>& lines, bool vertical);
-// 段落合并初版（在 SortReadingOrder 之后调用）：相邻两行并入同段的条件 =
-// 行间净距 <= 中位行高 ×1.6，且横向衔接合理（下一行行首不超出上一行行尾
-// 右侧、缩进差 < 中位行高 ×1.2；竖排时镜像为纵向口径）。赋值 line.blockId
-// 并生成 blocks（一段一 block，box 为并集，paraId == block 下标）。
+// 段落合并（SortReadingOrder 后调用）：净距 <= 中位行高×1.6 且衔接合理才并段（竖排镜像）；生成 blocks，一段一 block。
 void MergeParagraphs(OcrPageResult& r);
-// 结果纯文本（复制/导出用）：段内行直接相连（同一逻辑行的视觉折行，
-// CJK 口径，横竖排同），段间以空行（CRLF+CRLF）分隔；blocks 为空时
-// 退化为逐行 CRLF 相接。
+// 结果纯文本：段内行直连，段间空行分隔；blocks 为空时逐行 CRLF 相接。
 std::wstring BuildPlainText(const OcrPageResult& r);
-// OCR 输入限幅：最长边超过 maxDim 时给出等比缩小后的尺寸与系数（与
-// DownscaleTo 的盒采样口径配合；不放大）。
+// OCR 输入限幅：最长边超过 maxDim 时等比缩小，不放大。
 void CalcOcrDownscale(int w, int h, int maxDim, int& outW, int& outH, double& scale);
 
 // ---------- 引擎抽象 ----------
@@ -112,17 +88,14 @@ struct IOcrEngine {
     virtual OcrEngineKind Kind() const = 0;
     virtual std::wstring DisplayName() const = 0; // UI 显示名（含语言/版本信息）
     virtual bool Available() const = 0;
-    // 识别一页（img 为 OCR 输入图，坐标契约见文件头）。disp/src 与 xform 由
-    // 调用方在成功后回填进 out（引擎只产 lines 与 vertical 判定）。
+    // 识别一页；disp/src 与 xform 由调用方回填，引擎只产 lines 与 vertical。
     virtual bool Recognize(const PixImage& img, OcrPageResult& out, std::wstring& err) = 0;
 };
 
-// 组件包实体引擎（PP-OCR + ONNX Runtime）在 ocrort.h 的 PackOcrEngine
-// （三期第二块接入，替换第一块的探测桩）。
+// 组件包引擎 PackOcrEngine 见 ocrort.h。
 
 // ---------- 组件包探测 ----------
-// 组件包目录：<程序目录>/ocrpack/，内含 version.txt（首行形如 "1.0"，
-// 主版本须等于 kOcrPackMajor 才认）。探测只认目录+版本文件存在且可解析。
+// 组件包目录 <程序目录>/ocrpack/，version.txt 主版本须等于 kOcrPackMajor 才认。
 inline constexpr const wchar_t* kOcrPackDirName = L"ocrpack";
 inline constexpr const wchar_t* kOcrPackVersionFile = L"version.txt";
 inline constexpr int kOcrPackMajor = 1;
@@ -131,7 +104,7 @@ struct OcrPackProbe {
     bool present = false;      // 目录与版本文件齐备且主版本匹配
     bool dirExists = false;    // 仅目录存在（用于 UI 区分「未安装/版本不对」）
     std::wstring version;      // 解析出的版本串（解析失败为空）
-    bool v5Present = false;    // models-v5/ 三件套齐全（三期第二块追加）
+    bool v5Present = false;    // models-v5/ 三件套齐全
 };
 
 // 组件包内一套模型三件套的探测（variant: 4 = models/，5 = models-v5/）。
@@ -150,8 +123,7 @@ enum class OcrVariantPref {
     V5 = 2,     // 指定组件包 v5（缺 v5 模型时回落 v4 并注明）
     System = 3, // 指定系统 OCR（不可用时回落组件包并注明）
 };
-// 版本串解析：接受 "1" / "1.0" / "1.0.3"（可带前后空白与尾随说明文字中的
-// 首个版本号），输出主/次版本。纯函数。
+// 版本串解析：接受 "1"/"1.0"/"1.0.3"，输出主/次版本。
 bool ParsePackVersion(const std::wstring& text, int& major, int& minor);
 // 文件系统探测（Win32 API；baseDir 为程序目录，不带尾随斜杠亦可）。
 OcrPackProbe ProbeOcrPack(const std::wstring& baseDir);
@@ -166,8 +138,7 @@ struct OcrEngineStatus {
     bool systemAvailable = false;
     std::wstring systemName;
 };
-// 纯汇总：按变体偏好选活动引擎——组件包（v4/v5）优先于系统 OCR；
-// 指定变体不可用时回落并在状态文案里注明；都无则 None 并给出明示文案。
+// 按偏好选活动引擎：组件包优先于系统 OCR，不可用时回落并在文案注明。
 OcrEngineStatus SummarizeOcrEngines(const OcrPackProbe& pack, bool systemAvailable,
                                     const std::wstring& systemName,
                                     OcrVariantPref pref = OcrVariantPref::Auto);

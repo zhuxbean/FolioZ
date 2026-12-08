@@ -1,6 +1,5 @@
-// 原生测试（一期第一块）：DatCodec 往返 / 编码嗅探 / BookInfo / 页序列与目录映射。
-// 用法: uvztests.exe <样本目录> <test-wp0.uvz 路径>   （Windows 路径，ASCII 即可）
-// 退出码 0 = 全部通过；输出末行 TOTAL pass=<n> fail=<m>。
+// 原生测试：各模块纯逻辑与往返/解析验证。
+// 用法: uvztests.exe <样本目录> <test-wp0.uvz 路径>；退出码 0 = 全部通过，末行输出 TOTAL pass=<n> fail=<m>。
 #include <windows.h>
 
 #include <algorithm>
@@ -83,8 +82,7 @@ bool WriteFileBytes(const std::wstring& path, const uint8_t* data, size_t len) {
 } // namespace
 
 int main(int argc, char** argv) {
-    // --cvbin <in.pgm> <out.pgm> <method 1|2> <block> <c>：OpenCV 口径
-    // 二值化跨实现比对工具（测试侧；与 cv2.adaptiveThreshold 逐像素对照）。
+    // --cvbin <in.pgm> <out.pgm> <method 1|2> <block> <c>：OpenCV 口径二值化跨实现比对工具。
     if (argc >= 2 && std::strcmp(argv[1], "--cvbin") == 0) {
         if (argc < 7) {
             std::printf("usage: uvztests.exe --cvbin <in.pgm> <out.pgm> <method> <block> <c>\n");
@@ -562,8 +560,7 @@ int main(int argc, char** argv) {
                 Check(countOccur("/Type /Page /Parent") == 10, "pdf: 10 page objects");
                 Check(text.find("/Count 10") != std::string::npos, "pdf: Pages /Count 10");
                 Check(text.find("/Outlines") != std::string::npos, "pdf: outlines present");
-                // 整本大纲：5 条 dat + 3 条前置段（WP0 只有封面/前言/目录
-                // 三段，无书名/版权页），前置在前、顺序固定。
+                // 整本大纲：5 条 dat + 3 条前置段（WP0 只有封面/前言/目录），前置在前、顺序固定。
                 Check(countOccur(" 0 R /XYZ") == 8, "pdf: 8 outline dests (5 dat + 3 front)");
                 {
                     static const char* kFrontHex[3] = {
@@ -672,9 +669,7 @@ int main(int argc, char** argv) {
                   DualGroupPages(2, 5, false) == std::vector<int>{4} &&
                   DualGroupPages(3, 5, false).empty(),
               "dual: group pages paired");
-        // 双页+连续（显示模式 3）：布局按组序逐行堆叠，行序 = 组序。
-        // test-wp0 的 10 页（cov=0, fow=1, !00001=2, 正文 3..8, bac=9），
-        // 首页单页开：行序应为 [0] [1,2] [3,4] [5,6] [7,8] [9]。
+        // 双页+连续：行序 = 组序；test-wp0 10 页首页单页开时行序应为 [0] [1,2] [3,4] [5,6] [7,8] [9]。
         {
             std::vector<std::vector<int>> rows;
             int gc = DualGroupCount(10, true);
@@ -744,7 +739,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---------- v1.6.6：目录树前置段条目合成计划（纯函数） ----------
+    // ---------- 目录树前置段条目合成计划（纯函数） ----------
     {
         std::array<int, 8> all;
         all.fill(3); // 八段都有首页
@@ -840,7 +835,7 @@ int main(int argc, char** argv) {
                   LoadBookLastPage(ini, L"D:\\c.uvz") == -1,
               "settings: per-book last page isolated");
 
-        // 多书会话（v1.1.0）：标签组往返、活动下标钳制、空组、旧键清理
+        // 多书会话：标签组往返、活动下标钳制、空组、旧键清理
         {
             std::vector<std::wstring> grp = {L"D:\\甲.uvz", L"E:\\books\\乙.uvz", L"D:\\丙 文件夹"};
             SaveSessionBooks(ini, grp, 1);
@@ -968,15 +963,12 @@ int main(int argc, char** argv) {
                   !ParseZoomPctInput(L"1%2", pct) && !ParseZoomPctInput(L"-50", pct) &&
                   !ParseZoomPctInput(L"12.5", pct) && !ParseZoomPctInput(L"   ", pct),
               "zoomcombo: parse rejects invalid strings");
-        // 焦点选区判据（v1.3.0 根治）：程序性焦点（未交互）到达 → 清选区；
-        // 用户点入/键入（已交互）→ 保留全选；焦点已离开 → 不动。
+        // 焦点选区判据：程序性焦点到达 → 清选区；用户点入/键入 → 保留全选；焦点已离开 → 不动。
         Check(ZoomFocusClearSel(true, false), "zoomfocus: programmatic focus clears selection");
         Check(!ZoomFocusClearSel(true, true), "zoomfocus: user-touched focus keeps selection");
         Check(!ZoomFocusClearSel(false, false) && !ZoomFocusClearSel(false, true),
               "zoomfocus: focus gone -> no action");
-        // 缩放框状态机（v1.4.1 兜底形态）：全转移表逐项断言。不变量：
-        // Display 态只有用户点击能离开；任何提交/取消/失焦路径都回
-        // Display；下拉无选中关闭回 Edit（焦点还在编辑部）。
+        // 缩放框状态机全转移表断言。不变量：Display 态只有用户点击能离开；提交/取消/失焦回 Display；下拉无选中关闭回 Edit。
         using ZS = ZoomBoxState;
         using ZE = ZoomBoxEvent;
         Check(ZoomBoxTransition(ZS::Display, ZE::ClickText) == ZS::Edit,
@@ -1012,7 +1004,7 @@ int main(int argc, char** argv) {
               "zoombox: Drop stays on open/click");
     }
 
-    // ---------- 主窗口初始状态（v1.4.1） ----------
+    // ---------- 主窗口初始状态 ----------
     {
         std::vector<WinRectI> one{{0, 0, 1920, 1080}};
         std::vector<WinRectI> two{{0, 0, 1920, 1080}, {1920, 0, 1680, 1050}};
@@ -1044,7 +1036,7 @@ int main(int argc, char** argv) {
               "winstate: saved rect invisible -> fallback maximized");
     }
 
-    // ---------- 连续滚动锚点补偿（双页连滚跳动修复） ----------
+    // ---------- 连续滚动锚点补偿 ----------
     {
         auto nearEq = [](double a, double b) { return std::fabs(a - b) < 0.01; };
         // 旧布局：三页高 1000，行距 12；滚动到第 2 页内 488 处。
@@ -1328,12 +1320,8 @@ int main(int argc, char** argv) {
             Check(!im.Empty() && im.w > 400 && im.h > 400, "pipe e2e: output sane dims");
         }
 
-        // ---- 稠密文字页（v1.0.0 卡死回归夹具）：分析/全管线必须有界收敛 ----
-        // 2026-12-04 真机 P0：357 页密排文字书开启图像处理卡死（根因在 GUI 侧
-        // 布局逐页现算分析，已改异步通道+布局偷看缓存，见 main.cpp 管线段）。
-        // 算法层在此锁定：密排页的纠斜/内容框/中缝检测与两套预设全管线都必须
-        // 正常返回且口径 sane，不许在病态密排输入上不收敛。页图按分析尺寸
-        // （1000x1414）合成：行行字块密排、带正文版心边距。
+        // ---- 稠密文字页卡死回归夹具：密排页的检测与两套预设全管线必须有界返回、口径 sane ----
+        // （卡死根因在 GUI 侧逐页现算分析，已改异步通道+布局偷看缓存，见 main.cpp。）
         {
             PixImage im = mkImg(1000, 1414, MakeRGB(248, 248, 248));
             for (int y = 70; y + 17 < 1414 - 70; y += 27) {
@@ -1363,7 +1351,7 @@ int main(int argc, char** argv) {
             Check(pure, "pipe dense: text preset binarizes dense page");
         }
 
-        // ---- v1.1.0 引导滤波锐化：强边无光晕（不越局部极值）、软边变陡、平坦区噪点不放大 ----
+        // ---- 引导滤波锐化：强边无光晕（不越局部极值）、软边变陡、平坦区噪点不放大 ----
         {
             // 硬阶跃边：输出被钳制在局部 min/max 内 —— 亮侧不超 200、暗侧不低 100（USM 在此必过冲）
             PixImage edge = mkImg(200, 100, MakeRGB(200, 200, 200));
@@ -1378,10 +1366,7 @@ int main(int argc, char** argv) {
             Check(mx <= 200 && mn >= 100, "pipe guided: step edge has NO halo overshoot");
             Check(GrayOf(edge.At(99, 50)) == 200 && GrayOf(edge.At(100, 50)) == 100,
                   "pipe guided: step edge stays crisp");
-            // 软边（S 形/erf 曲线，真实扫描笔画边的形状）：锐化后斜率变陡
-            // （亮肩更亮、暗肩更暗），但仍不越界。注：完美线性斜坡在任何对称
-            // 核下细节恒为零——USM 是靠斜坡两端的过冲（即光晕）显得变陡，
-            // 无光晕锐化只对带曲率的真实边缘起作用，故夹具用 S 形边。
+            // 软边（S 形，真实扫描笔画边形状）：锐化后斜率变陡但不越界。线性斜坡在对称核下细节恒为零，故夹具用 S 形边。
             PixImage ramp = mkImg(200, 100, MakeRGB(200, 200, 200));
             for (int x = 0; x < 200; ++x) {
                 double t = 1.0 / (1.0 + std::exp((x - 100) / 1.6));
@@ -1412,7 +1397,7 @@ int main(int argc, char** argv) {
             Check(dev <= 3, "pipe guided: paper noise not amplified (coring)");
         }
 
-        // ---- v1.1.0 CLAHE：低对比页对比拉开、均匀页近恒等、输出不越界 ----
+        // ---- CLAHE：低对比页对比拉开、均匀页近恒等、输出不越界 ----
         {
             PixImage uni = mkImg(300, 300, MakeRGB(128, 128, 128));
             ApplyClahe(uni, 2.0);
@@ -1436,7 +1421,7 @@ int main(int argc, char** argv) {
             Check(inRange, "pipe clahe: output in range");
         }
 
-        // ---- v1.1.0 去网纹：周期网点被压掉、低频块（文字）保留 ----
+        // ---- 去网纹：周期网点被压掉、低频块（文字）保留 ----
         {
             PixImage ht = mkImg(240, 240, MakeRGB(255, 255, 255));
             for (int y = 0; y < 240; ++y)
@@ -1459,7 +1444,7 @@ int main(int argc, char** argv) {
             Check(GrayOf(ht.At(120, 112)) < 90, "pipe descreen: solid block survives");
         }
 
-        // ---- v1.1.0 参数往返：v2 串含新键、v1 旧串可解析（新项缺省关）、预设口径 ----
+        // ---- 参数往返：v2 串含新键、v1 旧串可解析（新项缺省关）、预设口径 ----
         {
             PipeParams pp;
             Check(PipeParams::Parse(PipePresetPrint().Signature(), pp) && pp == PipePresetPrint(),
@@ -1482,7 +1467,7 @@ int main(int argc, char** argv) {
             Check(!im.Empty() && im.w == 400 && im.h == 560, "pipe v2: full pipeline bounded on dense page");
         }
 
-        // ---- v1.3.0 签名 v3：往返、v2 旧串兼容（墨色缺省关）、预设口径 ----
+        // ---- 签名 v3：往返、v2 旧串兼容（墨色缺省关）、预设口径 ----
         {
             PipeParams pp;
             Check(PipeParams::Parse(PipePresetPrint().Signature(), pp) && pp == PipePresetPrint(),
@@ -1500,7 +1485,7 @@ int main(int argc, char** argv) {
                   "pipe v130: ink on in print/photo presets, off in text");
         }
 
-        // ---- v1.3.0 墨色加深：墨芯拉向 ~34、透印推高、铅笔/纸面基本不动、只动亮度 ----
+        // ---- 墨色加深：墨芯拉向 ~34、透印推高、铅笔/纸面基本不动、只动亮度 ----
         {
             PixImage im = mkImg(600, 800, MakeRGB(250, 250, 250));
             fillRect(im, 60, 100, 480, 22, MakeRGB(95, 95, 95));   // 灰字行（墨芯 ~95）
@@ -1524,7 +1509,7 @@ int main(int argc, char** argv) {
             Check(dr == dg && dg == db && dr < 0, "pipe v130 ink: luminance-only shift (hue preserved)");
         }
 
-        // ---- v1.3.0 墨色×二值化互斥：二值化开时墨色跳过（输出仍纯二值） ----
+        // ---- 墨色×二值化互斥：二值化开时墨色跳过（输出仍纯二值） ----
         {
             PixImage im = mkImg(400, 400, MakeRGB(240, 240, 240));
             fillRect(im, 60, 180, 280, 20, MakeRGB(90, 90, 90));
@@ -1541,7 +1526,7 @@ int main(int argc, char** argv) {
             Check(pure, "pipe v130: ink skipped under binarize (pure 0/255)");
         }
 
-        // ---- v1.3.0 图像区保护：大面积暗区豁免平场/墨色，正文照常加深 ----
+        // ---- 图像区保护：大面积暗区豁免平场/墨色，正文照常加深 ----
         {
             PixImage im = mkImg(800, 600, MakeRGB(248, 248, 248));
             fillRect(im, 40, 80, 340, 440, MakeRGB(55, 55, 55));      // 照片区（黑底）
@@ -1567,8 +1552,7 @@ int main(int argc, char** argv) {
             Check(GrayOf(cp.At(600, 130)) < 80, "pipe v130 mask: body text still deepened");
         }
 
-        // ---- v1.4.1 照片区保护推广：亮彩色/灰阶连续色调照片入掩膜，
-        // 彩色标题文字与灰纸文字页不误保护；Judy 参数端到端验收 ----
+        // ---- 照片区保护推广：亮/彩色与灰阶照片入掩膜，彩色标题文字与灰纸文字页不误保护 ----
         {
             auto mkNoise = [](uint32_t seed) {
                 return [seed]() mutable {
@@ -1645,8 +1629,7 @@ int main(int argc, char** argv) {
                   "pipe v141 mask: teal text strokes not protected");
         }
         {
-            // (d) 灰纸文字页（纸 190±6、墨 70）：纸块连通整页，靠包围盒
-            // 双峰密度否决，整页不保护（墨色收益不丢）
+            // (d) 灰纸文字页：纸块连通整页，靠包围盒双峰密度否决，整页不保护
             PixImage im = mkImg(800, 600, MakeRGB(190, 190, 190));
             uint32_t seedD = 999;
             auto rnd = [&seedD]() {
@@ -1667,7 +1650,7 @@ int main(int argc, char** argv) {
                   "pipe v141 mask: gray-paper page not protected (ink row)");
         }
 
-        // ---- v1.3.0 中缝专项：窄幅竖直暗带被列剖面通道拉平 ----
+        // ---- 中缝专项：窄幅竖直暗带被列剖面通道拉平 ----
         {
             PixImage im = mkImg(1000, 700, MakeRGB(250, 250, 250));
             for (int y = 0; y < im.h; ++y)
@@ -1682,7 +1665,7 @@ int main(int argc, char** argv) {
             Check(GrayOf(im.At(200, 60)) >= 240, "pipe v130 illum: normal paper untouched");
         }
 
-        // ---- v1.3.0 裁边稳健化：渐变软阴影带被剥、页域带出、边距不回吃黑带 ----
+        // ---- 裁边稳健化：渐变软阴影带被剥、页域带出、边距不回吃黑带 ----
         {
             PixImage im = mkImg(800, 1000, kWhite);
             for (int y = 880; y < 1000; ++y) { // 底部渐变阴影带 200→25
@@ -1709,7 +1692,7 @@ int main(int argc, char** argv) {
                   "pipe v130 crop: margin does not re-enter shadow band");
         }
 
-        // ---- v1.3.0 对称裁切：内容靠右缘时裁后宽度保全（旧口径会被钳窄） ----
+        // ---- 对称裁切：内容靠右缘时裁后宽度保全（旧口径会被钳窄） ----
         {
             PixImage im = mkImg(1000, 800, kWhite);
             for (int y : {200, 400, 600}) fillRect(im, 400, y, 570, 20, kBlack); // 内容 400..970
@@ -1723,7 +1706,7 @@ int main(int argc, char** argv) {
             Check(GrayOf(cp.At(cp.w - 21, 26)) < 90, "pipe v130 crop: right-edge content intact");
         }
 
-        // ---- v1.3.0 去毛刺：单像素凸刺去、1px 直线/3×3 点保留、单像素缺口补 ----
+        // ---- 去毛刺：单像素凸刺去、1px 直线/3×3 点保留、单像素缺口补 ----
         {
             PixImage im = mkImg(300, 300, kWhite);
             fillRect(im, 50, 100, 200, 4, kBlack);          // 粗笔画 200×4
@@ -1749,7 +1732,7 @@ int main(int argc, char** argv) {
             Check(gr.px == gr0.px, "pipe v130 deburr: non-binary image untouched");
         }
 
-        // ---- v1.3.0 锐化 JPEG 块噪守护：块状伪影不被细带显著放大 ----
+        // ---- 锐化 JPEG 块噪守护：块状伪影不被细带显著放大 ----
         {
             PixImage im = mkImg(400, 400, MakeRGB(250, 250, 250));
             for (int by = 0; by < 400; by += 8)
@@ -1867,10 +1850,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // ---- v1.4.0 曲面展平（实验转正）：合成弯曲页估场→展平→复测 ----
-        // 夹具：字形块阵列（13×17 块、横距 24、行距 36）+ 已知正弦纵向
-        // 弯曲（幅值 9 分析像素）。判定与实验门槛同口径：展平后复测的
-        // 场幅值（dwMaxAmp，与弯曲度 LF-RMS 同源）至少降 40%。
+        // ---- 曲面展平：合成弯曲页估场→展平→复测；判定：复测场幅值至少降 40% ----
         {
             auto mkTextPage = [&](int w, int h, double warpAmp) {
                 PixImage im = mkImg(w, h, kWhite);
@@ -1961,7 +1941,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ================= 色调级（色阶＋曲线）＋ OpenCV 口径二值化（v1.6.1 分支） =================
+    // ================= 色调级（色阶＋曲线）＋ OpenCV 口径二值化 =================
     {
         auto mk = [](int w, int h, uint32_t fill) {
             PixImage im;
@@ -2381,7 +2361,7 @@ int main(int argc, char** argv) {
             DeleteFileW((zpath + L".bak").c_str());
         }
 
-        // ---------- v1.6.5：网络书签写回不备份（包源/文件夹源）；OCR 口径仍备份 ----------
+        // ---------- 网络书签写回不备份（包源/文件夹源）；OCR 口径仍备份 ----------
         {
             std::vector<TocEntry> fetched = {{L"网络第一章", 1, 1, 5}, {L"网络第二章", 1, 9, 5}};
             // 包源：ReplaceMemberInPackageEx(makeBackup=false) → 无 .uvz.bak、成员已替换
@@ -2467,9 +2447,7 @@ int main(int argc, char** argv) {
 
         // ---------- ZipCrypto 加密包：对/错/无密码 ----------
         {
-            // 互操作向量：测试内独立的标准 ZipCrypto 实现（原始 CRC 表更新，
-            // 与 APPNOTE/Info-ZIP/Python zipfile 同口径）与产品实现双向对验，
-            // 防止密钥调度口径退化（自加密自解密的往返测不出这种偏差）。
+            // 互操作向量：测试内独立的标准 ZipCrypto 实现与产品实现双向对验，防止密钥调度口径退化（自加密自解密测不出）。
             {
                 uint32_t tab[256];
                 for (uint32_t n = 0; n < 256; ++n) {
@@ -2626,8 +2604,7 @@ int main(int argc, char** argv) {
             Check(!r.tocShowPage && r.hiddenTbCmds == L"101,301",
                   "settings: tocShowPage/hiddenTbCmds roundtrip");
             Check(!ReaderSettings{}.tocShowPage, "settings: tocShowPage defaults false (v1.6.6)");
-            // v1.6.6 一次性迁移：无 TocPageV166 标记时旧存 TocShowPage=1 视为关；
-            // SaveSettings 写标记后，用户重新勾开的值应被采信并持久化。
+            // 一次性迁移：无 TocPageV166 标记时旧存 TocShowPage=1 视为关；写标记后用户重勾的值被采信。
             std::wstring ini2 = tdir + L"p1_settings_mig.ini";
             DeleteFileW(ini2.c_str());
             WritePrivateProfileStringW(L"View", L"TocShowPage", L"1", ini2.c_str());
@@ -2744,9 +2721,7 @@ int main(int argc, char** argv) {
 
         // ---------- PDF 探尺寸免渲染 + 真文件解析（P0 卡死样本） ----------
         {
-            // 612x792 的书探尺寸应报 1275x1650（150 DPI），且在无任何渲染
-            // 钩子时也成立——证明 ProbePageSize 不走 ReadPage，这是大 PDF
-            // 打开时布局逐页探尺寸不再触发整页渲染的结构前提。
+            // 探尺寸应报 1275x1650（150 DPI）且无渲染钩子时也成立——ProbePageSize 不走 ReadPage，大 PDF 布局探尺寸不触发整页渲染。
             const char* pdf3 =
                 "%PDF-1.4\n"
                 "1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
@@ -2767,9 +2742,7 @@ int main(int argc, char** argv) {
             }
             DeleteFileW(ppath.c_str());
 
-            // 真文件大样本（本地留存，未随仓库附带）：数百页量级的真实
-            // PDF。解析器面对经典 xref/未加密结构应快速给出页数与
-            // MediaBox，以此把「解析器慢路径/死循环」从嫌疑名单里排除。
+            // 真文件大样本（本地留存）：解析器对经典 xref/未加密结构应快速给出页数与 MediaBox。
             std::vector<uint8_t> real;
             if (ReadFileBytes(samplesDir + L"realbook_sample.pdf", real)) {
                 double mw = 0, mh = 0;
@@ -3200,7 +3173,7 @@ int main(int argc, char** argv) {
               "ocr: engine summary states no-engine case");
     }
 
-    // ---------- 三期第二块 v1.6.0：组件包管线 / 批量数据层 / 可搜索 PDF ----------
+    // ---------- 组件包管线 / 批量数据层 / 可搜索 PDF ----------
     {
         // 半偶舍入与 round32（Python/numpy 口径）。
         Check(RoundHalfEven(62.5) == 62 && RoundHalfEven(63.5) == 64 &&
@@ -3566,7 +3539,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---------- v1.2.0 高 DPI：度量缩放公式（main.cpp Scale() 的实码） ----------
+    // ---------- 高 DPI 度量缩放公式 ----------
     {
         Check(DpiScaleValue(23, 96) == 23, "dpi: 96 identity");
         Check(DpiScaleValue(0, 192) == 0, "dpi: zero stays zero");
@@ -3579,7 +3552,7 @@ int main(int argc, char** argv) {
         Check(DpiScaleValue(-3, 144) == -5, "dpi: negative rounds away from zero like MulDiv");
     }
 
-    // ---------- v1.6.2 右下角图片读数：首显页 / 全序序号换算 / 文案 ----------
+    // ---------- 右下角图片读数：首显页 / 序号换算 / 文案 ----------
     {
         // 首显页：单页布局恒为本人
         Check(FirstShownPage(0, 10, false, true) == 0, "readout: single first page");
@@ -3658,8 +3631,7 @@ int main(int argc, char** argv) {
         Check(FormatImageReadout(11, 10, 800, 1131, true).empty(),
               "readout: seq > total invalid -> empty");
 
-        // v3.1.4：读数带 DPI（横纵一致只写一个数；旧 5 参口径不变）。
-        // v3.1.5：未知 DPI 显示横杠 "-"，不再省略该段。
+        // 读数带 DPI：横纵一致只写一个数；未知 DPI 显示横杠 "-"，不省略该段。
         Check(FormatImageReadout(131, 517, 2304, 3296, true, 300, 300) ==
                   L"131 / 517  2304*3296  300dpi",
               "readout: dpi 300 appended");
@@ -3675,7 +3647,7 @@ int main(int argc, char** argv) {
                   L"4 / 10  800*1131  300dpi",
               "readout: dpi rounded");
 
-        // v3.1.5：源图像字节 DPI 解析（WIC 无元数据时的兜底）
+        // 源图像字节 DPI 解析（WIC 无元数据时的兜底）
         {
             double dx = 0, dy = 0;
             // JFIF APP0：units=1，300x300
@@ -3730,7 +3702,7 @@ int main(int argc, char** argv) {
                   "dpi bytes: empty -> false");
         }
 
-        // ---------- v3.1.6：剪贴板导入（显SS v6.0.3「复制书籍信息」格式） ----------
+        // ---------- 剪贴板导入（显SS「复制书籍信息」格式） ----------
         {
             // fuzhi 样例：全角冒号分隔，含 内容简介、ss号小写、中图分类号、dxNumber、URL
             BookInfoData d;
@@ -3808,7 +3780,7 @@ int main(int argc, char** argv) {
                           c.Get(L"内容提要") == L"摘要正文。",
                       "clipboard: 摘要->内容提要");
             }
-            // v3.1.6：内容提要多行值写回前折成单行（BookInfo.dat 每行 键=值，值内禁 CR/LF）
+            // 内容提要多行值写回前折成单行（BookInfo.dat 值内禁 CR/LF）
             Check(FlattenBookInfoValue(L"第一行\r\n第二行\n第三行\rd") == L"第一行 第二行 第三行 d",
                   "clipboard: flatten summary newlines");
             {
@@ -3825,7 +3797,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---------- v1.6.3 从网络获取书签：MD5 / kid / a / URL / XML 解析 ----------
+    // ---------- 从网络获取书签：MD5 / kid / a / URL / XML 解析 ----------
     {
         // MD5 RFC 1321 向量
         Check(Md5Hex("") == "d41d8cd98f00b204e9800998ecf8427e", "nettoc: md5 empty");
@@ -3993,7 +3965,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---------- v1.6.4 体检修复：A1/A2/A3 + C1/C2/C3 ----------
+    // ---------- 体检修复专项 ----------
     {
         wchar_t tmpDir[MAX_PATH];
         GetTempPathW(MAX_PATH, tmpDir);

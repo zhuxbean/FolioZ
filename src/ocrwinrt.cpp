@@ -1,6 +1,4 @@
-// Windows 系统 OCR 服务实现（C++/WinRT）。见 ocrwinrt.h 的架构说明。
-// 引擎选语言口径：优先简体中文（zh-Hans），其次繁体，再退到系统可用的
-// 第一个识别语言；引擎对象只在服务线程上创建与使用，永不跨线程复用。
+// Windows 系统 OCR 服务实现（见 ocrwinrt.h）；语言优先 zh-Hans、其次繁体、再退任一可用语言，引擎只在服务线程使用。
 #include "ocrwinrt.h"
 
 #include <windows.h>
@@ -209,7 +207,7 @@ void EnsureServiceStarted() {
     std::thread(ServiceThreadMain).detach();
 }
 
-// 同 pdfwinrt：等待带消息泵，等待方与服务线程之间不存在互等。
+// 等待带消息泵，与服务线程不存在互等。
 bool WaitSlotPumped(Slot& slot) {
     for (;;) {
         DWORD r = MsgWaitForMultipleObjects(1, &slot.doneEvent, FALSE, INFINITE,

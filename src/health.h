@@ -1,8 +1,6 @@
 #pragma once
-// Health：包体检与修复。规则表见《一期详细设计》「包体检与修复」节：
-// BookContents.dat 缺失/不合规、BookInfo.dat 缺失/书名空、页图命名不合规、
-// 缺页/重号（只报告）、包结构异常（只报告）。
-// 修复纪律：一律生成新包，ZIP 原包改名 .bak 保留，绝不原地改。
+// Health：包体检与修复；缺页/重号/结构异常只报告。
+// 修复一律生成新包，原包改名 .bak，绝不原地改。
 #include <string>
 #include <vector>
 
@@ -61,11 +59,7 @@ struct RepairOptions {
     bool fixRenames = true;
 };
 
-// 执行修复（report 须来自对同一 path 的 RunHealthCheck，renames 取自其中；
-// 其余修复内容按来源现状重新推导）：
-// - ZIP 包：新包写临时文件后轮换上原路径，原包改名 .bak；outResultPath = path。
-// - 文件夹：新包写到 outResultPath（入参为空时 = 文件夹同级「文件夹名.uvz」），
-//   文件夹本身不动；outResultPath 回填实际路径。
+// 执行修复：ZIP 包轮换回原路径（原包留 .bak）；文件夹生成同级「文件夹名.uvz」，本身不动。
 bool RepairSource(const std::wstring& path, const HealthReport& report,
                   const RepairOptions& opt, std::wstring& outResultPath,
                   std::wstring& err);

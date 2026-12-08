@@ -1,6 +1,5 @@
 #pragma once
-// NetToc 测试夹具：cat2xml 响应样本（虚构书目数据，结构与真实响应
-// 一致：扁平 11 条与多级 72 条两种形态）。由脚本生成，勿手改。
+// NetToc 测试夹具：cat2xml 响应样本（扁平 11 条与多级 72 条）；由脚本生成，勿手改。
 #include <cstdint>
 
 static const uint8_t kCatXmlFlat[] = {

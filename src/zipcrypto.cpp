@@ -4,10 +4,7 @@
 
 namespace {
 uint32_t Crc32Byte(uint32_t crc, uint8_t b) {
-    // ZipCrypto 密钥调度用的是原始 CRC 表更新（无进出取反）：
-    // k' = table[(k ^ b) & 0xFF] ^ (k >> 8)。mz_crc32 是 zlib 口径
-    //（入口/出口各取反一次），换算关系 raw(k,b) = ~mz_crc32(~k,&b,1)。
-    // （条目的 CRC32 校验本身仍用 zlib 口径的 mz_crc32，与中央目录一致。）
+    // 密钥调度用原始 CRC 表更新（无进出取反）：raw(k,b) = ~mz_crc32(~k,&b,1)；条目 CRC 校验仍用 zlib 口径 mz_crc32。
     return ~static_cast<uint32_t>(mz_crc32(~crc, &b, 1));
 }
 } // namespace
@@ -77,8 +74,7 @@ ZipExtractError ExtractZipEntry(const uint8_t* zipBytes, size_t zipLen,
     auto rd16 = [&](size_t at) {
         return static_cast<uint32_t>(lh[at]) | (static_cast<uint32_t>(lh[at + 1]) << 8);
     };
-    // WinZip AES 加密的条目在扩展字段里带 0x9901 标记（本地头与中央目录
-    // 各一份，这里查本地头这份）——与 ZipCrypto 是两套算法，明确判不支持。
+    // AES 条目扩展字段带 0x9901 标记（查本地头这份），与 ZipCrypto 两套算法，判不支持。
     if (st.m_is_encrypted) {
         const uint8_t* extra = lh + 30 + rd16(26);
         size_t extraLen = rd16(28);
@@ -122,9 +118,7 @@ ZipExtractError ExtractZipEntry(const uint8_t* zipBytes, size_t zipLen,
             uint64_t produced = strm.total_out;
             mz_inflateEnd(&strm);
             if (rc != MZ_STREAM_END && rc != MZ_OK) {
-                // 密码错误时压缩流多半在此崩坏——但判据以 CRC 为准，这里
-                // 区分不了「流坏」与「密码错」，统一按 BadPassword 上报给
-                // 加密条目、Corrupt 给未加密条目（未加密走不到这条路）。
+                // 此处区分不了流坏与密码错，判据以 CRC 为准：加密条目报 BadPassword，未加密报 Corrupt。
                 return st.m_is_encrypted ? ZipExtractError::BadPassword
                                          : ZipExtractError::Corrupt;
             }
