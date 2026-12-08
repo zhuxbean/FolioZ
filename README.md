@@ -54,3 +54,14 @@ By Brianvinzhu
 Copyright © 2026 FolioZ. All rights reserved.
 
 本项目代码以 MIT 协议授权（见仓库根目录 `LICENSE`）；`src/third_party/` 下第三方组件各自适用其许可。
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Team roles (GitHub repository zhuxbean/FolioZ):
+
+- Authors (committers) and reviewers: the repository owner [zhuxbean](https://github.com/zhuxbean). Contributions from non-committers are reviewed by the owner before merging.
+- Approvers for signing requests: [zhuxbean](https://github.com/zhuxbean) (repository owner).
+
+Privacy policy: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. (The only network features are user-initiated, e.g. fetching a book's table of contents from the public catalogue service.)
