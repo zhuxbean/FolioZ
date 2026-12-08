@@ -1,0 +1,70 @@
+// 程序图标（Judy 定稿：拉链书 + Gemini 四色背景，七档尺寸在 app.ico 内）
+// 资源 ID 1 = 默认应用图标：窗口类、标题栏、任务栏、Alt-Tab 均取此图。
+1 ICON "app.ico"
+
+// 应用程序清单：llvm-rc 把 app.manifest 的字节原样嵌为 RT_MANIFEST 资源，
+// 内容与写法以 MSVC 产出的清单为准（trustInfo 子元素/属性不得带命名空间前缀）。
+// 链接加了 /MANIFEST:NO 关掉 lld-link 缺省清单，不会 duplicate resource。
+1 24 "app.manifest"
+
+// 工具栏图标位图（PNG，RCDATA 嵌入；ID = 300 + 档位序（16→0、24→1、
+// 32→2）*17 + 图标序，序同 TbIcon 枚举）。图源 = Judy 自备图标包
+// （files/judy-icons，包内 png/16x16、24x24、32x32 原图直用，映射见
+// GOAL.md 本轮记录）；唯一例外 tb01「关闭」——包内无此图，保留第三轮
+// 的拉链书+红叉徽（Judy 定造型）。旧自绘 SVG 管线（src/icons/）仅留档，
+// 程序不再引用。
+300 RCDATA "icons_png/tb00_16.png"
+301 RCDATA "icons_png/tb01_16.png"
+302 RCDATA "icons_png/tb02_16.png"
+303 RCDATA "icons_png/tb03_16.png"
+304 RCDATA "icons_png/tb04_16.png"
+305 RCDATA "icons_png/tb05_16.png"
+306 RCDATA "icons_png/tb06_16.png"
+307 RCDATA "icons_png/tb07_16.png"
+308 RCDATA "icons_png/tb08_16.png"
+309 RCDATA "icons_png/tb09_16.png"
+310 RCDATA "icons_png/tb10_16.png"
+311 RCDATA "icons_png/tb11_16.png"
+312 RCDATA "icons_png/tb12_16.png"
+313 RCDATA "icons_png/tb13_16.png"
+314 RCDATA "icons_png/tb14_16.png"
+315 RCDATA "icons_png/tb15_16.png"
+316 RCDATA "icons_png/tb16_16.png"
+317 RCDATA "icons_png/tb00_24.png"
+318 RCDATA "icons_png/tb01_24.png"
+319 RCDATA "icons_png/tb02_24.png"
+320 RCDATA "icons_png/tb03_24.png"
+321 RCDATA "icons_png/tb04_24.png"
+322 RCDATA "icons_png/tb05_24.png"
+323 RCDATA "icons_png/tb06_24.png"
+324 RCDATA "icons_png/tb07_24.png"
+325 RCDATA "icons_png/tb08_24.png"
+326 RCDATA "icons_png/tb09_24.png"
+327 RCDATA "icons_png/tb10_24.png"
+328 RCDATA "icons_png/tb11_24.png"
+329 RCDATA "icons_png/tb12_24.png"
+330 RCDATA "icons_png/tb13_24.png"
+331 RCDATA "icons_png/tb14_24.png"
+332 RCDATA "icons_png/tb15_24.png"
+333 RCDATA "icons_png/tb16_24.png"
+334 RCDATA "icons_png/tb00_32.png"
+335 RCDATA "icons_png/tb01_32.png"
+336 RCDATA "icons_png/tb02_32.png"
+337 RCDATA "icons_png/tb03_32.png"
+338 RCDATA "icons_png/tb04_32.png"
+339 RCDATA "icons_png/tb05_32.png"
+340 RCDATA "icons_png/tb06_32.png"
+341 RCDATA "icons_png/tb07_32.png"
+342 RCDATA "icons_png/tb08_32.png"
+343 RCDATA "icons_png/tb09_32.png"
+344 RCDATA "icons_png/tb10_32.png"
+345 RCDATA "icons_png/tb11_32.png"
+346 RCDATA "icons_png/tb12_32.png"
+347 RCDATA "icons_png/tb13_32.png"
+348 RCDATA "icons_png/tb14_32.png"
+349 RCDATA "icons_png/tb15_32.png"
+350 RCDATA "icons_png/tb16_32.png"
+
+// 版本信息（VERSIONINFO 1.0.0）在 version.rc 里，由 CMake 直调
+// llvm-rc 单独编译为 version.res 链入（中文串与本文件的 RC 管线不合，
+// 原因见 CMakeLists 注释）。

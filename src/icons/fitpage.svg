@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<defs><filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#1a2433" flood-opacity="0.22"/></filter></defs>
+<g filter="url(#soft)">
+<rect x="86" y="44" width="84" height="168" rx="8" fill="#FFFFFF" stroke="#1B76D0" stroke-width="10"/>
+<rect x="102" y="84" width="52" height="10" rx="5" fill="#A9C6E4"/>
+<rect x="102" y="112" width="52" height="10" rx="5" fill="#A9C6E4"/>
+<rect x="102" y="140" width="52" height="10" rx="5" fill="#A9C6E4"/>
+<rect x="102" y="168" width="34" height="10" rx="5" fill="#A9C6E4"/>
+<path d="M100,34 L40,34 L40,94 M156,34 L216,34 L216,94 M216,162 L216,222 L156,222 M100,222 L40,222 L40,162" fill="none" stroke="#1B76D0" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+</g></svg>

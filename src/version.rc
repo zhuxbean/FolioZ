@@ -1,0 +1,26 @@
+// 版本信息（v1.6.7；资源管理器右键「属性→详细信息」可见）。
+// 本文件由 CMake 直调 llvm-rc -c65001 单独编译为 version.res 链入主程序
+// （不走 app.rc 的 RC 语言管线，原因见 CMakeLists.txt 注释）。
+// 与 main.cpp 的 kAppVersion 保持同步。
+1 VERSIONINFO
+FILEVERSION 1,6,7,0
+PRODUCTVERSION 1,6,7,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "FolioZ"
+            VALUE "FileVersion", "1.6.7"
+            VALUE "ProductName", "FolioZ"
+            VALUE "ProductVersion", "1.6.7"
+            VALUE "OriginalFilename", "FolioZ.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

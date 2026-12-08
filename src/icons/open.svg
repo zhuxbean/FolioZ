@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<defs>
+<linearGradient id="ab" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFCF5C"/><stop offset="1" stop-color="#F39C12"/></linearGradient>
+<linearGradient id="af" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD968"/><stop offset="0.55" stop-color="#F7B733"/><stop offset="1" stop-color="#EE9B0E"/></linearGradient>
+<linearGradient id="gr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4ADE80"/><stop offset="1" stop-color="#16A34A"/></linearGradient>
+<filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#1a2433" flood-opacity="0.22"/></filter>
+</defs>
+<g filter="url(#soft)">
+<path d="M46,74 Q124,-14 202,50" fill="none" stroke="url(#gr)" stroke-width="27" stroke-linecap="round"/>
+<polygon points="176,20 230,40 194,86" fill="#16A34A"/>
+</g>
+<g filter="url(#soft)">
+<rect x="56" y="66" width="144" height="100" rx="6" fill="#FFFFFF" stroke="#D5DCE5" stroke-width="5"/>
+<path d="M28,204 L28,92 Q28,76 44,76 L96,76 Q105,76 111,84 L123,100 L212,100 Q228,100 228,116 L228,204 Q228,218 214,218 L42,218 Q28,218 28,204 Z" fill="url(#ab)" stroke="#C47F08" stroke-width="5"/>
+<path d="M18,220 L38,134 L218,134 L238,220 Q238,234 224,234 L32,234 Q18,234 18,220 Z" fill="url(#af)" stroke="#C47F08" stroke-width="5" stroke-linejoin="round"/>
+<path d="M38,134 L218,134 L225,166 L31,166 Z" fill="#FFFFFF" opacity="0.16"/>
+</g>
+</svg>

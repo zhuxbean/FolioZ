@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<defs><linearGradient id="rd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF7A6B"/><stop offset="1" stop-color="#E01E26"/></linearGradient>
+<filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#1a2433" flood-opacity="0.22"/></filter></defs>
+<g filter="url(#soft)">
+<path d="M72,16 L158,16 L192,50 L192,228 Q192,240 180,240 L72,240 Q60,240 60,228 L60,28 Q60,16 72,16 Z" fill="#FFFFFF" stroke="#E62028" stroke-width="13" stroke-linejoin="round"/>
+<path d="M158,16 L192,50 L158,50 Z" fill="#F8CDCD"/>
+<rect x="84" y="58" width="84" height="11" rx="5.5" fill="#EEA9A9"/>
+<rect x="84" y="82" width="84" height="11" rx="5.5" fill="#EEA9A9"/>
+<rect x="60" y="124" width="132" height="54" fill="url(#rd)"/>
+<text x="129" y="164" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="bold" letter-spacing="3" fill="#FFFFFF" text-anchor="middle">PDF</text>
+<rect x="84" y="200" width="84" height="11" rx="5.5" fill="#EEA9A9"/>
+</g></svg>
