@@ -20,11 +20,17 @@ jobs:
         with:
           arch: x64
 
-      - name: Generate WinRT shadow headers
-        shell: bash
+      - name: Prepare WinRT headers (native Windows)
+        shell: pwsh
         run: |
-          bash tools/mkwinrtshadow.sh src/pdfwinrt.cpp build/winrtshadow
-          bash tools/mkwinrtshadow.sh src/ocrwinrt.cpp build/winrtshadow
+          $inc = $env:INCLUDE -replace '\\', '/'
+          "INCLUDE=$inc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $winrtDir = ($inc -split ';' | Where-Object { $_ -match '/winrt$' } | Select-Object -First 1)
+          if (-not $winrtDir) { throw 'winrt include dir not found in INCLUDE' }
+          $cppwinrt = (Split-Path $winrtDir -Parent) + '/cppwinrt'
+          if (-not (Test-Path "$cppwinrt/winrt/base.h")) { throw "cppwinrt not found: $cppwinrt" }
+          New-Item -ItemType Directory -Force build/winrtshadow | Out-Null
+          cmd /c mklink /J "build\winrtshadow\winrt" "$($cppwinrt -replace '/', '\')\winrt"
 
       - name: Configure
         run: cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
